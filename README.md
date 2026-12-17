@@ -61,11 +61,11 @@ Usage:
  main.sh [OPTIONS] [...]
 
 Options:
-  -h, --help                   flag Show this help message and exit
   -f, --force                  flag Force overwrite existing files
   -o, --output                <str> Output directory
+  -t, --type                   *set Output format
   -v, --verbose                flag Enable verbose output
-  -t, --type                   enum Output format
+  -h, --help                   flag Show this help message and exit
 ```
 
 ## Flag Bundling
@@ -301,16 +301,23 @@ meta {
 
 ## Error Handling
 
-`barg` emits contextual error messages:
+`barg` emits modern style runtime errors on stderr and exits with code `2`:
 
 ```console
 $ myapp # Missing required subcommand
-ERROR: myapp -> Missing subcommand... A subcommand is required, one of:
-  - scan    Scan network for devices
-  - ping    Ping multiple hosts
+error: missing subcommand
+
+Usage: myapp COMMAND [OPTIONS]
+
+For the list of commands, try 'myapp --help'.
 
 $ myapp --level invalid # Invalid choice
-ERROR: myapp -> Invalid parameter value... Argument of --level must be between: debug, info, warn, or error
+error: invalid value 'invalid' for '--level <set>'
+  expected one of: debug, info, warn, error
+
+Usage: myapp [OPTIONS]
+
+For more information, try 'myapp --help'.
 ```
 
 Custom error handler:

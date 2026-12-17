@@ -55,10 +55,23 @@ function barg::unload {
     barg::dynamic_completion \
     barg::nucompletion_adapter \
     barg::exit_msg \
+    barg::levenshtein \
+    barg::closest \
+    barg::option_signature \
+    barg::command_path \
+    barg::usage_line \
+    barg::help_hint \
+    barg::commands_hint \
+    barg::runtime_error \
+    barg::unknown_flag_error \
     __print_flag_line \
+    __barg_make_optstr \
     barg::unload
 
-  unset -v __barg_opts __barg_palette __barg_subcommands
+  unset -v __barg_opts __barg_palette __barg_subcommands \
+    __barg_usage_line __barg_help_hint __barg_commands_hint \
+    __barg_command_path __barg_option_sig __barg_closest \
+    __barg_levenshtein __barg_optstr
 }
 
 function barg::nucompletion_adapter {
@@ -105,7 +118,7 @@ function barg::is_in_arr {
 function barg::normalize_args {
   local i=0
   while ((i < ${#argv[@]})); do
-    [[ "${argv[i]}" == '--' ]] && ((i = i + 2)) && continue
+    [[ "${argv[i]}" == '--' ]] && break
     # is flag-like, and is short or long, single char will get removed if not here
     if
       [[ "${argv[i]}" != -* ]] \
@@ -145,31 +158,33 @@ function barg::normalize_args {
 function barg::validate_numeric {
   local value="${1}"
   local type="${2}"
+  local option_sig="${3:-}"
 
   local regex=""
-  local type_name=""
+  local detail=""
 
   case "${type}" in
     'num')
       regex="${__num_regex__}"
-      type_name="int{r} or {acc}float"
+      detail="expected a number"
       ;;
     'int')
       regex="${__int_regex__}"
-      type_name="integer"
+      detail="expected an integer"
       ;;
     'float')
       regex="${__flt_regex__}"
-      type_name="float"
+      detail="expected a float"
       ;;
   esac
 
   if ! [[ "${value}" =~ ${regex} ]]; then
-    if [[ "${value}" =~ ^[_\.0-9]*$ ]]; then
-      barg::exit_msg "Unknown format" \
-        "Invalid numerical value, expected a {acc}${type_name}{r} ({any}${value}{r})"
-    fi
-    barg::exit_msg "Type mismatch" "Expected {acc}${type_name}{r}, got string ({any}${value}{r})"
+    local message="invalid value '${value}'"
+    [[ -n "${option_sig}" ]] && message+=" for '${option_sig}'"
+    barg::usage_line
+    barg::help_hint
+    barg::runtime_error "${message}" "${detail}" "" \
+      "${__barg_usage_line}" "${__barg_help_hint}"
   fi
 }
 
@@ -179,6 +194,7 @@ function barg::param_set {
   local def_value="${3}"    # Variable default value
   local param_type="${4}"   # Variable value type
   local param_flags="${5}"
+  local original_type="${param_type}"
   local is_vec_list=false
   local is_required=false
   ((${#param_flags} == 2)) && is_required=true && is_vec_list=true
@@ -189,9 +205,13 @@ function barg::param_set {
 
   local check_valid_item=false
   if [[ "${param_type}" == 'switch' ]]; then
-    local STR="${__barg_additional_val[0]}"
+    local switch_items="${__barg_additional_val[0]}"
+    local name="${__barg_additional_names[0]}"
+    local STR="${switch_items}"
     local the_found_flag=""
+    local the_found_sig=""
     __barg_additional_val=("${__barg_additional_val[@]:1}")
+    __barg_additional_names=("${__barg_additional_names[@]:1}")
     while [[ "${STR}" =~ ${__obj_regex__} ]]; do
       local short="${BASH_REMATCH[2]}"
       local long="${BASH_REMATCH[3]}"
@@ -207,29 +227,74 @@ function barg::param_set {
         }
       fi
 
+      local matched_flag=""
       if barg::is_in_arr "${short}" "${!BARG_ARGV_TABLE[@]}"; then
-        declare -g "${set_var_name}=${value}"
-        BARG_TAKEN_ARGS+=("$((BARG_ARGV_TABLE["${short}"] - 1))")
-        the_found_flag="${short}"
+        matched_flag="${short}"
       elif barg::is_in_arr "${long}" "${!BARG_ARGV_TABLE[@]}"; then
-        declare -g "${set_var_name}=${value}"
-        BARG_TAKEN_ARGS+=("$((BARG_ARGV_TABLE["${long}"] - 1))")
-        the_found_flag="${long}"
-      else
-        STR="${STR/#"${BASH_REMATCH[0]}"/}"
-        continue
+        matched_flag="${long}"
       fi
 
-      # already set + not needed to continue
+      if [[ -n "${matched_flag}" ]]; then
+        barg::option_signature "${short}" "${long}" "flag"
+        local sig="${__barg_option_sig}"
+        if [[ -n "${the_found_flag}" ]]; then
+          barg::runtime_error "'${the_found_sig}' cannot be used with '${sig}'"
+        fi
+        declare -g "${set_var_name}=${value}"
+        BARG_TAKEN_ARGS+=("$((BARG_ARGV_TABLE["${matched_flag}"] - 1))")
+        the_found_flag="${matched_flag}"
+        the_found_sig="${sig}"
+      fi
+      STR="${STR/#"${BASH_REMATCH[0]}"/}"
+    done
+
+    if [[ -n "${the_found_flag}" ]]; then
       BARG_ARGV_TABLE["${set_var_name}"]="${the_found_flag}"
       unset "BARG_ARGV_TABLE[${the_found_flag}]"
       return
-    done
-    local name="${__barg_additional_names[0]}"
-    __barg_additional_names=("${__barg_additional_names[@]:1}")
+    fi
 
-    ${is_required} && barg::exit_msg "Missing required arguments" \
-      "${param_type:+"{acc}${name}{r} "}switch is a required argument"
+    if ${is_required}; then
+      local -a member_lines=()
+      local member_count=0
+      local STR2="${switch_items}"
+      while [[ "${STR2}" =~ ${__obj_regex__} ]]; do
+        local s="${BASH_REMATCH[2]}"
+        local l="${BASH_REMATCH[3]}"
+        local d="${BASH_REMATCH[12]:-${BASH_REMATCH[14]}}"
+        if [[ -n "${s}" ]]; then
+          s="-${s:0:-1}"
+          l="--${l}"
+        else
+          ((${#l} > 1)) && l="--${l}" || {
+            s="-${l}"
+            l=''
+          }
+        fi
+        barg::option_signature "${s}" "${l}" "flag"
+        member_lines+=("${__barg_option_sig}" "${d}")
+        ((member_count++))
+        STR2="${STR2/#"${BASH_REMATCH[0]}"/}"
+      done
+
+      local members=""
+      local j=0
+      if ((member_count > 6)); then
+        for ((j = 0; j < ${#member_lines[@]}; j += 2)); do
+          members+="${member_lines[j]}"$'\n'
+        done
+      else
+        for ((j = 0; j < ${#member_lines[@]}; j += 2)); do
+          printf -v line '%-17s %s' "${member_lines[j]}" "${member_lines[j + 1]}"
+          members+="${line}"$'\n'
+        done
+      fi
+      members="${members%$'\n'}"
+      barg::usage_line
+      barg::help_hint
+      barg::runtime_error "one of the '${name:-switch}' options is required" \
+        "${members}" "" "${__barg_usage_line}" "${__barg_help_hint}"
+    fi
     declare -g "${set_var_name}=${def_value:-0}"
     return
   fi
@@ -239,6 +304,7 @@ function barg::param_set {
     param_type='str' # so to skip type validation
     local STR="${__barg_additional_val[0]}"
     __barg_additional_val=("${__barg_additional_val[@]:1}")
+    __barg_additional_names=("${__barg_additional_names[@]:1}")
     local __valid_items__=()
     while [[ "${STR}" =~ ${__lst_regex__} ]]; do
       local value="${BASH_REMATCH[2]:-${BASH_REMATCH[4]}}"
@@ -260,6 +326,8 @@ function barg::param_set {
     ((${#param_sign} > 1)) && __long__="--${param_sign}" || __short__="-${param_sign}"
     signat="{acc}${__long__:-${__short__}}{r}"
   fi
+  barg::option_signature "${__short__}" "${__long__}" "${original_type}"
+  local option_sig="${__barg_option_sig}"
 
   # Check if it was found in command line and set its
   # form for the key of the args table, otherwise set default
@@ -268,7 +336,12 @@ function barg::param_set {
   elif [[ -n "${BARG_ARGV_TABLE["${__long__:- }"]}" ]]; then
     local the_found_flag="${__long__}"
   else
-    ${is_required} && barg::exit_msg "Missing required arguments" "${signat} is a required argument"
+    if ${is_required}; then
+      barg::usage_line
+      barg::help_hint
+      barg::runtime_error "the following required option was not provided:" \
+        "${option_sig}" "" "${__barg_usage_line}" "${__barg_help_hint}"
+    fi
     if [[ "${param_type}" == "flag" ]]; then
       case "${def_value}" in
         'true' | 'false') declare -g "${set_var_name}=${def_value}" ;;
@@ -300,17 +373,13 @@ function barg::param_set {
         BARG_TAKEN_ARGS+=("$((current_value_index - 1))")
         ;;
       *)
-        if [[ "${value}" == -* ]]; then
-          [[ "${value}" != '--' ]] && barg::exit_msg \
-            "Param-like value" \
-            "Value for {acc}${the_found_flag}{r} looks like an option/flag. Use {str}'-- ${value}'{r} to bypass"
-          value="${argv[current_value_index + 1]}"
-          BARG_TAKEN_ARGS+=("$((current_value_index + 1))")
+        if ((current_value_index >= ${#argv[@]})); then
+          barg::runtime_error "a value is required for '${option_sig}' but none was supplied"
         fi
         if [[ "${param_type}" == 'str' ]]; then
           declare -g "${set_var_name}=${value}"
         else
-          barg::validate_numeric "${value}" "${param_type}"
+          barg::validate_numeric "${value}" "${param_type}" "${option_sig}"
           declare -g "${set_var_name}=${value//_/}"
         fi
         BARG_TAKEN_ARGS+=("$((current_value_index - 1))" "${current_value_index}")
@@ -319,19 +388,16 @@ function barg::param_set {
   else
     IFS=' ' read -ra _any_value_index <<< "${BARG_ARGV_TABLE["${__short__}"]} ${BARG_ARGV_TABLE["${__long__}"]}"
     for index in "${_any_value_index[@]}"; do
+      if ((index >= ${#argv[@]})); then
+        barg::runtime_error "a value is required for '${option_sig}' but none was supplied"
+      fi
       local value="${argv[index]}"
       [[ -z "${value}" ]] && continue
-      if [[ "${value}" == -* ]]; then
-        [[ "${value}" != '--' ]] && barg::exit_msg "Param-like value" \
-          "Value for {acc}${argv[index - 1]}{r} looks like an option/flag. Use {str}'-- ${argv[index]}{r} to bypass"
-        value="${argv[index + 1]}"
-        BARG_TAKEN_ARGS+=("$((index + 1))")
-      fi
       if [[ "${param_type}" == 'str' ]]; then
         local -n ref="${set_var_name}"
         ref+=("${value}")
       else
-        barg::validate_numeric "${value}" "${param_type}"
+        barg::validate_numeric "${value}" "${param_type}" "${option_sig}"
         local -n ref="${set_var_name}"
         ref+=("${value//_/}")
       fi
@@ -343,21 +409,35 @@ function barg::param_set {
 
   unset "BARG_ARGV_TABLE[${the_found_flag}]"
 
-  ! barg::var_exists "${set_var_name}" && ${is_required} && barg::exit_msg \
-    "Missing required arguments" "${signat} is a required argument"
+  if ! barg::var_exists "${set_var_name}" && ${is_required}; then
+    barg::usage_line
+    barg::help_hint
+    barg::runtime_error "the following required option was not provided:" \
+      "${option_sig}" "" "${__barg_usage_line}" "${__barg_help_hint}"
+  fi
 
-  [[ "${__barg_opts[allow_empty_values]}" != 'true' ]] \
+  if [[ "${__barg_opts[allow_empty_values]}" != 'true' ]] \
     && ${is_required} \
-    && [[ -z "${!set_var_name}" ]] \
-    && barg::exit_msg "Missing required arguments" "${signat} has an empty value"
+    && [[ -z "${!set_var_name}" ]]; then
+    barg::usage_line
+    barg::help_hint
+    barg::runtime_error "invalid value '' for '${option_sig}'" \
+      "expected a non-empty value" "" "${__barg_usage_line}" "${__barg_help_hint}"
+  fi
 
   ! barg::var_exists "${set_var_name}" || ! ${check_valid_item} && return
   barg::is_in_arr "${!set_var_name}" "${__valid_items__[@]}" && return
 
   local items=""
-  printf -v items '{acc}%s{r}, ' "${__valid_items__[@]:1}"
-  items="${items% *} or {acc}${__valid_items__[0]}{r}"
-  barg::exit_msg "Invalid parameter value" "Argument of ${signat} must be between: ${items}"
+  local j=0
+  for ((j = 0; j < ${#__valid_items__[@]}; j++)); do
+    ((j > 0)) && items+=", "
+    items+="${__valid_items__[j]}"
+  done
+  barg::usage_line
+  barg::help_hint
+  barg::runtime_error "invalid value '${!set_var_name}' for '${option_sig}'" \
+    "expected one of: ${items}" "" "${__barg_usage_line}" "${__barg_help_hint}"
 }
 
 function barg::colorize {
@@ -395,6 +475,231 @@ function barg::exit_msg {
   exit 1
 }
 
+# Levenshtein distance between two strings, stored in __barg_levenshtein
+function barg::levenshtein {
+  local s="${1}" t="${2}"
+  local m=${#s} n=${#t}
+  local -a prev=() curr=()
+  local i j cost del ins sub min
+
+  for ((j = 0; j <= n; j++)); do prev[j]=$j; done
+  for ((i = 1; i <= m; i++)); do
+    curr[0]=$i
+    for ((j = 1; j <= n; j++)); do
+      if [[ "${s:i-1:1}" == "${t:j-1:1}" ]]; then cost=0; else cost=1; fi
+      del=$((prev[j] + 1))
+      ins=$((curr[j - 1] + 1))
+      sub=$((prev[j - 1] + cost))
+      min=$del
+      ((ins < min)) && min=$ins
+      ((sub < min)) && min=$sub
+      curr[j]=$min
+    done
+    prev=("${curr[@]}")
+  done
+  __barg_levenshtein="${prev[n]}"
+}
+
+# Closest candidate to input (prefix or within 2 edits), stored in __barg_closest
+function barg::closest {
+  local input="${1}"
+  shift
+  __barg_closest=""
+  [[ -z "${input}" ]] && return 1
+
+  local best="" best_dist=999 candidate dist
+  for candidate in "${@}"; do
+    barg::levenshtein "${input}" "${candidate}"
+    dist="${__barg_levenshtein}"
+    if [[ "${candidate}" == "${input}"* ]] || ((dist <= 2)); then
+      if ((dist < best_dist)); then
+        best="${candidate}"
+        best_dist="${dist}"
+      fi
+    fi
+  done
+  if [[ -n "${best}" ]]; then
+    __barg_closest="${best}"
+    return 0
+  fi
+  return 1
+}
+
+# Format an option signature as -s, --long <type>, stored in __barg_option_sig
+function barg::option_signature {
+  local short="${1}" long="${2}" type="${3}"
+  local sig=""
+  if [[ -n "${short}" && -n "${long}" ]]; then
+    sig="${short}, ${long}"
+  elif [[ -n "${short}" ]]; then
+    sig="${short}"
+  elif [[ -n "${long}" ]]; then
+    sig="${long}"
+  fi
+  if [[ -n "${type}" && "${type}" != 'flag' ]]; then
+    sig+=" <${type}>"
+  fi
+  __barg_option_sig="${sig}"
+}
+
+# Full command path, e.g. `demo build`, stored in __barg_command_path
+function barg::command_path {
+  local prognam="${__barg_opts[argv_zero]}"
+  if [[ -n "${BARG_SUBCOMMAND}" ]]; then
+    __barg_command_path="${prognam} ${BARG_SUBCOMMAND}"
+  else
+    __barg_command_path="${prognam}"
+  fi
+}
+
+# Usage line shared by help and runtime errors, stored in __barg_usage_line
+function barg::usage_line {
+  local prognam="${__barg_opts[argv_zero]}"
+  local usage="{cmd}${prognam}{r}"
+
+  if [[ -n "${BARG_SUBCOMMAND}" ]]; then
+    usage+=" ${BARG_SUBCOMMAND}"
+  elif ((${#__barg_subcommands[@]} > 0)); then
+    if [[ "${__barg_opts[subcommand_required]}" == 'true' ]]; then
+      usage+=" COMMAND"
+    else
+      usage+=" [COMMAND]"
+    fi
+  fi
+
+  # Required switch groups: <-d|-r|-p>
+  local -a add_vals=("${__barg_all_additional_val[@]}")
+  local i=0 count="${#__signatures[@]}"
+  for ((i = 0; i < count; i++)); do
+    [[ "${__types[i]}" == 'switch' || "${__types[i]}" == 'set' ]] || continue
+    local items="${add_vals[0]}"
+    add_vals=("${add_vals[@]:1}")
+    [[ "${__types[i]}" == 'switch' ]] || continue
+    [[ "${__flags[i]}" == *'!'* ]] || continue
+
+    local -a forms=()
+    local STR="${items}"
+    while [[ "${STR}" =~ ${__obj_regex__} ]]; do
+      local short="${BASH_REMATCH[2]}"
+      local long="${BASH_REMATCH[3]}"
+      if [[ -n "${short}" ]]; then
+        short="-${short%/*}"
+        long="--${long}"
+      else
+        ((${#long} > 1)) && long="--${long}" || {
+          short="-${long}"
+          long=''
+        }
+      fi
+      if [[ -n "${short}" ]]; then
+        forms+=("${short}")
+      elif [[ -n "${long}" ]]; then
+        forms+=("${long}")
+      fi
+      STR="${STR/#"${BASH_REMATCH[0]}"/}"
+    done
+    if ((${#forms[@]} > 0)); then
+      local IFS='|'
+      usage+=" <${forms[*]}>"
+    fi
+  done
+
+  local has_options=false
+  ((${#__signatures[@]} > 0)) && has_options=true
+  [[ "${__barg_opts[help_enabled]}" == 'true' ]] && has_options=true
+  ${has_options} && usage+=" [OPTIONS]"
+
+  local spare=""
+  if [[ -n "${BARG_SUBCOMMAND}" ]]; then
+    [[ -n "${__barg_subcommands["*${BARG_SUBCOMMAND}"]}" ]] && spare=' [...]'
+    [[ -n "${__barg_subcommands["+${BARG_SUBCOMMAND}"]}" ]] && spare=' ...'
+  else
+    if ((${#__barg_subcommands[@]} == 0)) || [[ "${__barg_opts[subcommand_required]}" != 'true' ]]; then
+      case "${__barg_opts[spare_args_var]}" in
+        '+'*) spare=' ...' ;;
+        '*'*) spare=' [...]' ;;
+      esac
+    fi
+  fi
+  usage+="${spare}"
+  __barg_usage_line="${usage}"
+}
+
+# "For more information, try '... --help'." stored in __barg_help_hint
+function barg::help_hint {
+  __barg_help_hint=""
+  [[ "${__barg_opts[help_enabled]}" == 'true' ]] || return 0
+  barg::command_path
+  __barg_help_hint="For more information, try '${__barg_command_path} --help'."
+}
+
+# "For the list of commands, try '... --help'." stored in __barg_commands_hint
+function barg::commands_hint {
+  __barg_commands_hint=""
+  [[ "${__barg_opts[help_enabled]}" == 'true' ]] || return 0
+  barg::command_path
+  __barg_commands_hint="For the list of commands, try '${__barg_command_path} --help'."
+}
+
+# barg::runtime_error <message> [detail] [tip] [usage] [hint]
+# Renders a modern style runtime error and exits with code 2.
+function barg::runtime_error {
+  local message="${1}"
+  local detail="${2:-}"
+  local tip="${3:-}"
+  local usage="${4:-}"
+  local hint="${5:-}"
+
+  local onerrcb="${__barg_opts[on_error]}"
+  if [[ -n "${onerrcb}" ]]; then
+    "${onerrcb}" "${message}" "${detail}" && return || exit ${?}
+  fi
+
+  local text="{err}error:{r} ${message}"
+  if [[ -n "${detail}" ]]; then
+    local line
+    while IFS= read -r line; do
+      text+=$'\n'"  ${line}"
+    done <<< "${detail}"
+  fi
+  if [[ -n "${tip}" ]]; then
+    text+=$'\n'"  {acc}tip:{r} ${tip}"
+  fi
+  if [[ -n "${usage}" ]]; then
+    text+=$'\n\n'"{acc}Usage:{r} ${usage}"
+  fi
+  if [[ -n "${hint}" ]]; then
+    text+=$'\n\n'"${hint}"
+  fi
+
+  barg::colorize text
+
+  local toerror="${__barg_opts[use_stderr]}"
+  local be_quiet="${__barg_opts[quiet_exit]}"
+  if [[ "${be_quiet}" != 'true' ]]; then
+    [[ "${toerror}" == 'true' ]] && printf '%b\n' "${text}" >&2 \
+      || printf '%b\n' "${text}"
+  fi
+  exit 2
+}
+
+# Render an unexpected-argument error for the current scope.
+# Expects `valid_flags` in the caller's scope.
+function barg::unknown_flag_error {
+  local arg="${1}"
+  local tip=""
+  if [[ "${arg}" == -* ]]; then
+    if barg::closest "${arg}" "${valid_flags[@]}"; then
+      tip="a similar argument exists: '${__barg_closest}'"
+    fi
+  fi
+  barg::command_path
+  barg::usage_line
+  barg::help_hint
+  barg::runtime_error "unexpected argument '${arg}' in '${__barg_command_path}'" "" "${tip}" \
+    "${__barg_usage_line}" "${__barg_help_hint}"
+}
+
 # barg::gen_help_message <params[@]> <types[@]> <descs[@]> <extargs[@]>
 function barg::gen_help_message {
   local -n params="${1}"
@@ -427,7 +732,7 @@ function barg::gen_help_message {
       "${clacc}" "${prognam}" "${__barg_opts[summary]}"
     # A required subcommand means the root never consumes spare args; when
     # subcommands are optional the root can still be invoked without one.
-    if (( ${#__all_subcommands[@]} == 0 )) || [[ "${__barg_opts[subcommand_required]}" != true ]]; then
+    if ((${#__all_subcommands[@]} == 0)) || [[ "${__barg_opts[subcommand_required]}" != true ]]; then
       case "${__barg_opts[spare_args_var]}" in
         '+'*) __spare_args_indicator=' ...' ;;
         '*'*) __spare_args_indicator=' [...]' ;;
@@ -440,110 +745,223 @@ function barg::gen_help_message {
 
   if [[ -z "${BARG_SUBCOMMAND}" ]] && ((${#__all_subcommands[@]} > 0)); then
     printf "%bAvailable subcommands\x1b[0m:\n" "${clacc}"
+    local -a sub_names=()
+    local sub
     for sub in "${__all_subcommands[@]}"; do
-      printf "  %-16s %s\n" "${sub#[*+]}" "${__barg_subcommands["${sub}"]}"
+      sub_names+=("${sub#[*+]}")
+    done
+    local -a sorted_subs=()
+    local item j
+    for item in "${sub_names[@]}"; do
+      j=${#sorted_subs[@]}
+      sorted_subs+=("${item}")
+      while ((j > 0)) && [[ "${sorted_subs[j - 1]}" > "${item}" ]]; do
+        sorted_subs[j]="${sorted_subs[j - 1]}"
+        ((j--))
+      done
+      sorted_subs[j]="${item}"
+    done
+    for sub in "${sorted_subs[@]}"; do
+      local key="${sub}"
+      [[ -n "${__barg_subcommands["*${sub}"]}" ]] && key="*${sub}"
+      [[ -n "${__barg_subcommands["+${sub}"]}" ]] && key="+${sub}"
+      printf "  %-16s %s\n" "${sub}" "${__barg_subcommands["${key}"]}"
     done
     printf '\n'
   fi
 
-  function __print_flag_line {
-    local optstr="  "
-    if [[ -n "${short}" && -n "${long}" ]]; then
-      optstr+="${short}, ${long}"
-    elif [[ -n "${short}" ]]; then
-      optstr+="${short}"
-    elif [[ -n "${long}" ]]; then
-      optstr+="    ${long}"
-    fi
-
-    local stype="${type}"
-    [[ "${type}" == 'switch' || "${type}" == 'set' ]] && stype="*${name:-${stype}}"
-    if [[ "${type}" != "flag" && "${type}" != "switch" ]]; then
-      if [[ -n "${is_vec}" ]]; then
-        stype="[${stype}]"
-      elif [[ -n "${is_req}" ]]; then
-        stype="<${stype}>"
-      fi
-    fi
-
-    if [[ "${__barg_opts[show_defaults]}" == 'true' && "${type}" != "switch" && -n "${__defaults[i]}" ]]; then
-      local default_str="${__defaults[i]}"
-      if [[ "${type}" == "str" ]]; then
-        # For strings, limit to 45 chars and add  if needed
-        ((${#__defaults[i]} > 45)) && default_str="${default_str:0:44}…"
-        default_str="${clstr}\"${default_str}\""
-      else
-        # For nums/bools, show full value
-        default_str="${clany}${__defaults[i]}"
-      fi
-      desc="${desc} (${clacc}def\x1b[0m: ${default_str}\x1b[0m)"
-    fi
-
-    printf "%b%-24s\x1b[0m %b%11s\x1b[0m %b\x1b[0m\n" \
-      "${is_req:+${clreq}}" "${optstr}" "${clacc}" "${stype}" "${desc}"
-  }
-
-  printf '%bOptions\x1b[0m:\n' "${clacc}"
-
-  local param="" short="" long="" name="" \
-    type="" desc="" is_req="" is_vec=""
-
+  # Collect options and switch groups, then sort by long/short/name.
+  local -a entry_kind=() entry_sort=() entry_param=() entry_type=() entry_desc=() entry_flags=() entry_default=() entry_name=() entry_items=()
   local count="${#params[@]}"
+  local i param type desc
   for ((i = 0; i < count; i++)); do
     param="${params[i]}"
     type="${types[i]}"
     desc="${descs[i]}"
-    is_req=''
-    is_vec=''
-    [[ "${flags[i]}" == *'!'* ]] && is_req='!'
-    [[ "${flags[i]}" == *'s'* ]] && is_vec='s'
-
-    short=""
-    long=""
     if [[ -n "${param}" ]]; then
+      if [[ "${type}" == 'set' ]]; then
+        __barg_additional_val=("${__barg_additional_val[@]:1}")
+        __barg_additional_names=("${__barg_additional_names[@]:1}")
+      fi
+      local sort_key="${param}"
+      [[ "${param}" == ?'/'* ]] && sort_key="${param#*/}"
+      entry_kind+=("opt")
+      entry_sort+=("${sort_key}")
+      entry_param+=("${param}")
+      entry_type+=("${type}")
+      entry_desc+=("${desc}")
+      entry_flags+=("${flags[i]}")
+      entry_default+=("${__defaults[i]}")
+      entry_name+=("")
+      entry_items+=("")
+    else
+      local items="${__barg_additional_val[0]}"
+      local name="${__barg_additional_names[0]}"
+      __barg_additional_val=("${__barg_additional_val[@]:1}")
+      __barg_additional_names=("${__barg_additional_names[@]:1}")
+      entry_kind+=("switch")
+      entry_sort+=("${name}")
+      entry_param+=("")
+      entry_type+=("${type}")
+      entry_desc+=("${desc}")
+      entry_flags+=("${flags[i]}")
+      entry_default+=("")
+      entry_name+=("${name}")
+      entry_items+=("${items}")
+    fi
+  done
+
+  local -a order=()
+  for ((i = 0; i < ${#entry_kind[@]}; i++)); do order+=("${i}"); done
+  local -a sorted_order=()
+  local idx
+  for idx in "${order[@]}"; do
+    j=${#sorted_order[@]}
+    sorted_order+=("${idx}")
+    while ((j > 0)) && [[ "${entry_sort[${sorted_order[j - 1]}]}" > "${entry_sort[${idx}]}" ]]; do
+      sorted_order[j]="${sorted_order[j - 1]}"
+      ((j--))
+    done
+    sorted_order[j]="${idx}"
+  done
+
+  function __barg_make_optstr {
+    local s="${1}" l="${2}"
+    if [[ -n "${s}" && -n "${l}" ]]; then
+      __barg_optstr="  ${s}, ${l}"
+    elif [[ -n "${s}" ]]; then
+      __barg_optstr="  ${s}"
+    elif [[ -n "${l}" ]]; then
+      __barg_optstr="      ${l}"
+    else
+      __barg_optstr="  "
+    fi
+  }
+
+  # Compute the flag column width (clamped to 24..26).
+  local max_optstr=0
+  for idx in "${sorted_order[@]}"; do
+    if [[ "${entry_kind[idx]}" == 'opt' ]]; then
+      local p="${entry_param[idx]}" s="" l=""
+      if [[ "${p}" == ?'/'* ]]; then
+        s="-${p%/*}"
+        l="--${p#*/}"
+      else
+        ((${#p} > 1)) && l="--${p}" || s="-${p}"
+      fi
+      __barg_make_optstr "${s}" "${l}"
+      ((${#__barg_optstr} > max_optstr)) && max_optstr=${#__barg_optstr}
+    else
+      local STR="${entry_items[idx]}"
+      while [[ "${STR}" =~ ${__obj_regex__} ]]; do
+        local s="${BASH_REMATCH[2]}" l="${BASH_REMATCH[3]}"
+        if [[ -n "${s}" ]]; then
+          s="-${s:0:-1}"
+          l="--${l}"
+        else
+          ((${#l} > 1)) && l="--${l}" || {
+            s="-${l}"
+            l=''
+          }
+        fi
+        __barg_make_optstr "${s}" "${l}"
+        ((${#__barg_optstr} > max_optstr)) && max_optstr=${#__barg_optstr}
+        STR="${STR/#"${BASH_REMATCH[0]}"/}"
+      done
+    fi
+  done
+  __barg_make_optstr "-h" "--help"
+  ((${#__barg_optstr} > max_optstr)) && max_optstr=${#__barg_optstr}
+  local width="${max_optstr}"
+  ((width < 24)) && width=24
+  ((width > 26)) && width=26
+
+  function __print_flag_line {
+    local optstr="${1}" stype="${2}" desc="${3}" is_req="${4}" width="${5}"
+    local opt_len=${#optstr}
+    local stype_len=${#stype}
+    local type_pad=$((11 - stype_len))
+    ((type_pad < 0)) && type_pad=0
+    if ((opt_len > 26)); then
+      printf "%b%s\x1b[0m %b%11s\x1b[0m\n" \
+        "${is_req:+${clreq}}" "${optstr}" "${clacc}" "${stype}"
+      local indent=$((opt_len + 1 + type_pad))
+      printf "%*s%b\x1b[0m\n" "${indent}" "" "${desc}"
+    else
+      printf "%b%-*s\x1b[0m %b%11s\x1b[0m %b\x1b[0m\n" \
+        "${is_req:+${clreq}}" "${width}" "${optstr}" "${clacc}" "${stype}" "${desc}"
+    fi
+  }
+
+  printf '%bOptions\x1b[0m:\n' "${clacc}"
+
+  for idx in "${sorted_order[@]}"; do
+    if [[ "${entry_kind[idx]}" == 'opt' ]]; then
+      local param="${entry_param[idx]}"
+      local type="${entry_type[idx]}"
+      local desc="${entry_desc[idx]}"
+      local eflags="${entry_flags[idx]}"
+      local default="${entry_default[idx]}"
+      local is_req='' is_vec=''
+      [[ "${eflags}" == *'!'* ]] && is_req='!'
+      [[ "${eflags}" == *'s'* ]] && is_vec='s'
+      local short="" long=""
       if [[ "${param}" == ?'/'* ]]; then
         short="-${param%/*}"
         long="--${param#*/}"
       else
         ((${#param} > 1)) && long="--${param}" || short="-${param}"
       fi
-      __print_flag_line
-      continue
-    fi
-
-    local switch_items="${__barg_additional_val[0]}"
-    name="${__barg_additional_names[0]}"
-    __barg_additional_val=("${__barg_additional_val[@]:1}")
-    __barg_additional_names=("${__barg_additional_names[@]:1}")
-    while [[ "${switch_items}" =~ ${__obj_regex__} ]]; do
-      local short="${BASH_REMATCH[2]}"
-      local long="${BASH_REMATCH[3]}"
-      local value="${BASH_REMATCH[5]:-${BASH_REMATCH[7]}}"
-      local desc="${BASH_REMATCH[12]:-${BASH_REMATCH[14]:-${desc}}}"
-
-      if [[ -n "${short}" ]]; then
-        short="-${short:0:-1}"
-        long="--${long}"
-      else
-        ((${#long} > 1)) && long="--${long}" || {
-          short="-${long}"
-          long=''
-        }
+      __barg_make_optstr "${short}" "${long}"
+      local optstr="${__barg_optstr}"
+      local stype="${type}"
+      [[ "${type}" == 'set' ]] && stype="*set"
+      if [[ "${type}" != "flag" && "${type}" != "switch" ]]; then
+        if [[ -n "${is_vec}" ]]; then
+          stype="[${stype}]"
+        elif [[ -n "${is_req}" ]]; then
+          stype="<${stype}>"
+        fi
       fi
-
-      __print_flag_line
-      switch_items="${switch_items/#"${BASH_REMATCH[0]}"/}"
-    done
-    name=""
+      if [[ "${__barg_opts[show_defaults]}" == 'true' && "${type}" != "switch" && -z "${is_req}" && -n "${default}" ]]; then
+        local default_str="${default}"
+        if [[ "${type}" == "str" ]]; then
+          ((${#default} > 45)) && default_str="${default_str:0:44}…"
+          default_str="${clstr}\"${default_str}\""
+        else
+          default_str="${clany}${default}"
+        fi
+        desc="${desc} (${clacc}def\x1b[0m: ${default_str}\x1b[0m)"
+      fi
+      __print_flag_line "${optstr}" "${stype}" "${desc}" "${is_req}" "${width}"
+    else
+      local name="${entry_name[idx]}"
+      local items="${entry_items[idx]}"
+      local group_desc="${entry_desc[idx]}"
+      local STR="${items}"
+      while [[ "${STR}" =~ ${__obj_regex__} ]]; do
+        local s="${BASH_REMATCH[2]}" l="${BASH_REMATCH[3]}"
+        local item_desc="${BASH_REMATCH[12]:-${BASH_REMATCH[14]:-${group_desc}}}"
+        if [[ -n "${s}" ]]; then
+          s="-${s:0:-1}"
+          l="--${l}"
+        else
+          ((${#l} > 1)) && l="--${l}" || {
+            s="-${l}"
+            l=''
+          }
+        fi
+        __barg_make_optstr "${s}" "${l}"
+        local optstr="${__barg_optstr}"
+        local stype="*${name:-switch}"
+        __print_flag_line "${optstr}" "${stype}" "${item_desc}" "" "${width}"
+        STR="${STR/#"${BASH_REMATCH[0]}"/}"
+      done
+    fi
   done
-  param=""
-  short="-h"
-  long="--help"
-  type="flag"
-  desc="Show this help message and exit"
-  is_req=""
-  is_vec=""
-  __print_flag_line
+
+  __barg_make_optstr "-h" "--help"
+  __print_flag_line "${__barg_optstr}" "flag" "Show this help message and exit" "" "${width}"
   [[ -z "${__barg_opts[epilog_lines]}" || -n "${BARG_SUBCOMMAND}" ]] && return
 
   declare -n epilogs="${__barg_opts[epilog_lines]}"
@@ -579,10 +997,10 @@ function barg::dynamic_completion {
     [[ "${__barg_opts[subcommand_required]}" == 'true' ]] && {
       if [[ "${__barg_opts[help_enabled]}" == 'true' && "${curr}" == '-'* ]]; then
         local desc="Show this help message and exit"
-        printf -- "--help\t1\t%-10s %s\n" "flag" "${desc}"
-        printf -- "-h\t1\t%-10s %s\n" "flag" "${desc}"
+        [[ "--help" == "${curr}"* ]] && printf -- "--help\t1\t%-10s %s\n" "flag" "${desc}"
+        [[ "-h" == "${curr}"* ]] && printf -- "-h\t1\t%-10s %s\n" "flag" "${desc}"
       fi
-      return
+      return 0
     }
   fi
   [[ "${__barg_opts[subcommand_required]}" == 'true' && -z "${BARG_SUBCOMMAND}" ]] && return
@@ -648,10 +1066,16 @@ function barg::dynamic_completion {
         ((${#param} > 1)) && long="--${param}" || short="-${param}"
       fi
 
+      local set_items=""
+      if [[ "${type}" == 'set' ]]; then
+        set_items="${__barg_additional_val[0]}"
+        __barg_additional_val=("${__barg_additional_val[@]:1}")
+        __barg_additional_names=("${__barg_additional_names[@]:1}")
+      fi
+
       if [[ -n "${prev}" ]] && [[ "${prev}" == "${short}" || "${prev}" == "${long}" ]]; then
         if [[ "${type}" == 'set' ]]; then
-          local STR="${__barg_additional_val[0]}"
-          __barg_additional_val=("${__barg_additional_val[@]:1}")
+          local STR="${set_items}"
 
           declare -n item_labels="BARG_SET_LABELS_${vars[i]}"
           local j=0
@@ -865,9 +1289,10 @@ function barg::parse {
   fi
 
   declare -g BARG_SUBCOMMAND=""
+  local __had_dd=false
   # Try to get the possible sub command
   if [[ "${1}" == '--' ]]; then
-    [[ -z "${completion_mode}" ]] && shift 1
+    __had_dd=true
   elif [[ -n "${__barg_subcommands[*]}" ]]; then
     local __all_subcommands=("${!__barg_subcommands[@]}")
     if barg::is_in_arr "${1}" "${__all_subcommands[@]#[*+]}"; then
@@ -888,11 +1313,11 @@ function barg::parse {
   barg::normalize_args # Normalize joint arguments, from '-abc' to '-a -b -c'
 
   local help_message_generation=false
-  if [[ "${__barg_opts[help_enabled]}" == 'true' ]]; then
+  if [[ -z "${completion_mode}" && "${__barg_opts[help_enabled]}" == 'true' ]]; then
     local i=0
     while ((i <= ${#argv[@]})); do
       if [[ "${argv[i]}" == '--' ]]; then
-        ((i++))
+        break
       elif [[ "${argv[i]}" == '-h' || "${argv[i]}" == '--help' ]]; then
         help_or_completion=true
         help_message_generation=true
@@ -900,16 +1325,6 @@ function barg::parse {
       fi
       ((i++))
     done
-  fi
-
-  if ! ${will_generate_help} && ${__missing_subcmd}; then
-    local __all_subcommands=("${!__barg_subcommands[@]}")
-    local lines=()
-    for sub in "${__all_subcommands[@]}"; do
-      lines+=("${sub#[*+]}" "${__barg_subcommands["${sub}"]}")
-    done
-    printf -v plines "  - {acc}%-16s{r} %s\n" "${lines[@]}"
-    barg::exit_msg "Missing subcommand" "A subcommand is required, one of:\n${plines:0:-1}"
   fi
 
   local -a __signatures=()
@@ -951,7 +1366,7 @@ function barg::parse {
     [[ -z "${param_type}" ]] && {
       param_type="${BASH_REMATCH[22]:+set}"
       param_type="${param_type:-switch}"
-      [[ "${param_type}" != "set" ]] && __barg_additional_names=("${param_switch}")
+      __barg_additional_names+=("${param_switch}")
       __barg_additional_val+=("${BASH_REMATCH[10]:-${BASH_REMATCH[22]}}")
     }
     __signatures+=("${param_pattern}")
@@ -971,6 +1386,31 @@ function barg::parse {
     if [[ -n "${STDIN_STR}" ]]; then
       barg::exit_msg "Regex error" "LIBC regex support: GLIBC required"
     fi
+  fi
+
+  local -a __barg_all_additional_val=("${__barg_additional_val[@]}")
+
+  if ! ${help_or_completion} && ${__missing_subcmd}; then
+    local __all_subcommands=("${!__barg_subcommands[@]}")
+    local -a candidates=()
+    local sub
+    for sub in "${__all_subcommands[@]}"; do
+      candidates+=("${sub#[*+]}")
+    done
+    barg::usage_line
+    if ! ${__had_dd} && [[ -n "${1}" && "${1}" != -* && "${1}" != '--' ]]; then
+      local token="${1}"
+      local tip=""
+      if barg::closest "${token}" "${candidates[@]}"; then
+        tip="a similar subcommand exists: '${__barg_closest}'"
+      fi
+      barg::help_hint
+      barg::runtime_error "unrecognized subcommand '${token}'" "" "${tip}" \
+        "${__barg_usage_line}" "${__barg_help_hint}"
+    fi
+    barg::commands_hint
+    barg::runtime_error "missing subcommand" "" "" \
+      "${__barg_usage_line}" "${__barg_commands_hint}"
   fi
 
   case "${completion_mode}" in
@@ -996,16 +1436,53 @@ function barg::parse {
   declare -a BARG_TAKEN_ARGS
   declare -Ag BARG_ARGV_TABLE
 
+  local -Ag __barg_flag_takes_value=()
+  local fi=0 fcount="${#__signatures[@]}"
+  local -a add_vals=("${__barg_all_additional_val[@]}")
+  for ((fi = 0; fi < fcount; fi++)); do
+    local sig="${__signatures[fi]}"
+    local vtype="${__types[fi]}"
+    if [[ "${vtype}" == 'set' ]]; then
+      add_vals=("${add_vals[@]:1}")
+    fi
+    if [[ -n "${sig}" ]]; then
+      local takes=0
+      [[ "${vtype}" != 'flag' ]] && takes=1
+      if [[ "${sig}" == ?'/'* ]]; then
+        __barg_flag_takes_value["-${sig%/*}"]="${takes}"
+        __barg_flag_takes_value["--${sig#*/}"]="${takes}"
+      elif ((${#sig} > 1)); then
+        __barg_flag_takes_value["--${sig}"]="${takes}"
+      else
+        __barg_flag_takes_value["-${sig}"]="${takes}"
+      fi
+    elif [[ "${vtype}" == 'switch' ]]; then
+      local items="${add_vals[0]}"
+      add_vals=("${add_vals[@]:1}")
+      local STR="${items}"
+      while [[ "${STR}" =~ ${__obj_regex__} ]]; do
+        local s="${BASH_REMATCH[2]}"
+        local l="${BASH_REMATCH[3]}"
+        if [[ -n "${s}" ]]; then
+          __barg_flag_takes_value["-${s%/*}"]=0
+          __barg_flag_takes_value["--${l}"]=0
+        elif ((${#l} > 1)); then
+          __barg_flag_takes_value["--${l}"]=0
+        else
+          __barg_flag_takes_value["-${l}"]=0
+        fi
+        STR="${STR/#"${BASH_REMATCH[0]}"/}"
+      done
+    fi
+  done
+
   local i=0
   local _last_argv=''
   while ((i < ${#argv[@]})); do
     # skip what is not meant to be flags
     # -- -some other
     # ++ ++++ ^
-    [[ "${argv[i]}" == '--' ]] && {
-      ((i = i + 2))
-      continue
-    }
+    [[ "${argv[i]}" == '--' ]] && break
     # skip what does not look like flag
     # maybe --this
     # +++++ ^
@@ -1015,13 +1492,15 @@ function barg::parse {
     }
 
     # push flag, and where a possible value is
-    # not skipping value since flag may not use it
     _last_argv="${argv[i]}"
     ((i++))
 
     # always append, since a leading space does not
     # make any changes, but the [ -z "${...}" ] does
     BARG_ARGV_TABLE["${_last_argv}"]+=" ${i}"
+    if [[ "${__barg_flag_takes_value[${_last_argv}]:-0}" == '1' ]]; then
+      ((i++))
+    fi
   done
 
   # in case of finding a flag at the end, and it expects a value, which is missing
@@ -1047,15 +1526,55 @@ function barg::parse {
       "${__defaults[i]}" "${__types[i]}" "${__flags[i]}"
   done
 
+  local -a valid_flags=()
+  local vi=0 vcount="${#__signatures[@]}"
+  local -a add_vals=("${__barg_all_additional_val[@]}")
+  for ((vi = 0; vi < vcount; vi++)); do
+    local sig="${__signatures[vi]}"
+    local vtype="${__types[vi]}"
+    if [[ "${vtype}" == 'set' ]]; then
+      add_vals=("${add_vals[@]:1}")
+    fi
+    if [[ -n "${sig}" ]]; then
+      if [[ "${sig}" == ?'/'* ]]; then
+        valid_flags+=("-${sig%/*}" "--${sig#*/}")
+      elif ((${#sig} > 1)); then
+        valid_flags+=("--${sig}")
+      else
+        valid_flags+=("-${sig}")
+      fi
+    elif [[ "${vtype}" == 'switch' ]]; then
+      local items="${add_vals[0]}"
+      add_vals=("${add_vals[@]:1}")
+      local STR="${items}"
+      while [[ "${STR}" =~ ${__obj_regex__} ]]; do
+        local s="${BASH_REMATCH[2]}"
+        local l="${BASH_REMATCH[3]}"
+        if [[ -n "${s}" ]]; then
+          valid_flags+=("-${s%/*}" "--${l}")
+        elif ((${#l} > 1)); then
+          valid_flags+=("--${l}")
+        else
+          valid_flags+=("-${l}")
+        fi
+        STR="${STR/#"${BASH_REMATCH[0]}"/}"
+      done
+    fi
+  done
+
   local extras_var_name="${__barg_opts[spare_args_var]}"
   local extras_required=false
   case "${extras_var_name}" in
-    '+'*) extras_required=true; extras_var_name="${extras_var_name:1}" ;;
+    '+'*)
+      extras_required=true
+      extras_var_name="${extras_var_name:1}"
+      ;;
     '*'*) extras_var_name="${extras_var_name:1}" ;;
   esac
   if [[ -n "${extras_var_name}" ]]; then
     local extras_count=0
     local i=0
+    local after_dd=false
     declare -ga "${extras_var_name}=()"
     local -n extras_ref="${extras_var_name}"
     for ((i = 0; i < ${#argv[@]}; i++)); do
@@ -1063,23 +1582,43 @@ function barg::parse {
       [[ " ${BARG_TAKEN_ARGS[*]} " == *"${i}"* ]] && continue
 
       local arg="${argv[i]}"
+      if ! ${after_dd} && [[ "${arg}" == '--' ]]; then
+        after_dd=true
+        continue
+      fi
+      if ! ${after_dd} && [[ "${arg}" == -* ]]; then
+        barg::unknown_flag_error "${arg}"
+      fi
       extras_ref+=("${arg}")
       ((extras_count++))
     done
     declare -g "${extras_var_name}_COUNT"="${extras_count}"
   else
+    local after_dd=false
     for ((i = 0; i < ${#argv[@]}; i++)); do
       [[ " ${BARG_TAKEN_ARGS[*]} " == *"${i}"* ]] && continue
-      barg::exit_msg "Unknown flag" "Parameter {acc}${argv[i]}{r} is not recognized"
+      local arg="${argv[i]}"
+      if ! ${after_dd} && [[ "${arg}" == '--' ]]; then
+        after_dd=true
+        continue
+      fi
+      barg::unknown_flag_error "${arg}"
     done
   fi
   unset BARG_TAKEN_ARGS
 
   if ((extras_count < 1)); then
     if [[ -z "${BARG_SUBCOMMAND}" ]] && ${extras_required}; then
-      barg::exit_msg "Missing arguments" "spare arguments are required"
+      barg::usage_line
+      barg::help_hint
+      barg::runtime_error "missing required arguments" "spare arguments are required" "" \
+        "${__barg_usage_line}" "${__barg_help_hint}"
     elif [[ -n "${BARG_SUBCOMMAND}" && -n "${__barg_subcommands[+${BARG_SUBCOMMAND}]}" ]]; then
-      barg::exit_msg "Missing arguments" "subcommand {acc}${BARG_SUBCOMMAND}{r} requires spare arguments"
+      barg::usage_line
+      barg::help_hint
+      barg::runtime_error "missing required arguments" \
+        "subcommand '${BARG_SUBCOMMAND}' requires spare arguments" "" \
+        "${__barg_usage_line}" "${__barg_help_hint}"
     fi
   fi
   return 0
