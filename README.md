@@ -17,6 +17,14 @@
 - **Shell completions**: Context-aware completions for Nushell and TSV format
 - **Flag bundling**: POSIX-style `-abc` shorthand and numeric suffixes
 
+## Requirements
+
+- **bash 5.1+** when passing definitions through a heredoc. `barg::parse`
+  detects definitions on stdin with `[[ -p /dev/stdin ]]`; on bash < 5.1 small
+  heredocs are backed by a temporary file rather than a pipe, so the check
+  fails and `barg::parse` returns `1` without parsing. On older versions, feed
+  the definitions through a pipe or process substitution instead.
+
 ## Quick Start
 
 ```bash
@@ -28,9 +36,8 @@ function main {
   barg::parse "${@}" << BARG || { echo "Usage: $0 [OPTIONS] files..." && exit 1; }
   meta {
     summary: "Process files with various options"
-    spare_args_var: 'FILES'
+    spare_args_var: '+FILES'
     help_enabled: true
-    spare_args_required: true
   }
 
   f/force :flag => FORCE "Force overwrite existing files"
@@ -146,7 +153,7 @@ meta {
 }
 
 commands {
-  # Mark subcommands that require spare arguments (the * at the start)
+  # Prefix a subcommand with * (optional) or + (required) spare arguments
   *install: 'Install packages'
   *remove: 'Remove packages'
   help: 'Show help'
@@ -382,11 +389,16 @@ The `meta` block configures global behavior:
 ### Argument Handling
 
 - **spare_args_var**: Variable name for positional/spare arguments (default: `""`)
-  - Example: `spare_args_var: "FILES"`
-  - Also creates `${spare_args_var}_COUNT` with the count
-
-- **spare_args_required**: Require trailing positional arguments (default: `false`)
-  - Example: `spare_args_required: true`
+  - `+NAME` requires at least one spare arg and shows `...` in help
+  - `*NAME` accepts optional spare args and shows `[...]` in help
+  - `NAME` accepts optional spare args but shows no hint in help
+  - Example: `spare_args_var: "+FILES"`
+  - Also creates `${NAME}_COUNT` with the count
+  - When `subcommand_required` is true, the root never consumes spare args,
+    so the root usage line omits the indicator. When subcommands are optional,
+    the root can be invoked without one and still consumes spare args. Use the
+    `*` (optional) or `+` (required) prefix on a subcommand to advertise its
+    spare args.
 
 - **subcommand_required**: Require a subcommand to be specified (default: `false`)
   - Example: `subcommand_required: true`
@@ -430,7 +442,7 @@ barg::parse "${@}" << BARG
 meta {
   argv_zero: "myapp"
   summary: "Simple file processor"
-  spare_args_var: "FILES"
+  spare_args_var: "*FILES"
   help_enabled: true
   show_defaults: true
 }
@@ -495,9 +507,8 @@ source barg.sh
 barg::parse "${@}" << BARG
 meta {
   summary: "Bulk file rename utility"
-  spare_args_var: 'PATTERN'
+  spare_args_var: '+PATTERN'
   help_enabled: true
-  spare_args_required: true
 }
 
 f/files :strs => FILES "Files to process"
@@ -589,7 +600,7 @@ EPILOG_TEXT=(
 barg::parse "${@}" << BARG
 meta {
   summary: "Advanced file processor"
-  spare_args_var: "FILES"
+  spare_args_var: "*FILES"
   help_enabled: true
   epilog_lines: "EPILOG_TEXT"
   show_defaults: true
@@ -669,10 +680,11 @@ After parsing, `barg` sets:
 
 - **`BARG_SUBCOMMAND`**: The selected subcommand (empty if none)
 - **`BARG_ARGV_TABLE`**: Tracks which variables were explicitly set via CLI
-  - `BARG_ARGV_TABLE[VAR_NAME]` is `"!"` if the user provided the value
+  - `BARG_ARGV_TABLE[VAR_NAME]` holds the flag that supplied the value (for
+    example `-o` or `--output`) when the user provided it
   - Empty if the value came from a barg default
-- **`${spare_args_var}`**: Array of positional arguments (if available)
-- **`${spare_args_var}_COUNT`**: Count of positional arguments (if available)
+- **`${NAME}`**: Array of positional arguments, where `NAME` is `spare_args_var` without its `[+*]` prefix (if available)
+- **`${NAME}_COUNT`**: Count of positional arguments (if available)
 - All variables defined via `=> VAR_NAME`
 
 #### Priority System (CLI > Config > Default)
