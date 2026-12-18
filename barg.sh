@@ -20,18 +20,21 @@ if ! (return &> /dev/null); then
 fi
 
 declare -Ag __barg_opts=(
-  [argv_zero]="${0##*/}"      # Program name (from $0)
-  [summary]=''                # Short tool description
-  [on_error]=''               # Function to call on failure
-  [epilog_lines]=''           # Array name for footer/examples
-  [spare_args_var]=''         # Variable name to store leftovers ([+*]? prefix)
-  [subcommand_required]=false # Require the second-level command
-  [allow_empty_values]=false  # Allow "" for required parameters
-  [show_defaults]=false       # Show default values in help
-  [help_enabled]=false        # Enable help message generation
-  [completion_enabled]=true   # Enable dynamic completions
-  [quiet_exit]=false          # Suppress console output
-  [use_stderr]=true           # Use stderr for output/errors
+  [argv_zero]="${0##*/}"          # Program name (from $0)
+  [summary]=''                    # Short tool description
+  [on_error]=''                   # Function to call on failure
+  [epilog_lines]=''               # Array name for footer/examples
+  [spare_args_var]=''             # Variable name to store leftovers ([+*]? prefix)
+  [subcommand_required]=false     # Require the second-level command
+  [allow_empty_values]=false      # Allow "" for required parameters
+  [show_defaults]=false           # Show default values in help
+  [help_enabled]=false            # Enable help message generation
+  [help_short]='h'                # Help flag short name
+  [help_long]='help'              # Help flag long name
+  [help_desc]='Show this message' # Help flag description
+  [completion_enabled]=true       # Enable dynamic completions
+  [quiet_exit]=false              # Suppress console output
+  [use_stderr]=true               # Use stderr for output/errors
 )
 declare -Ag __barg_palette=(
   [acc]='\x1b[38;5;50m'
@@ -44,34 +47,14 @@ declare -Ag __barg_palette=(
 declare -Ag __barg_subcommands=()
 
 function barg::unload {
-  unset -f \
-    barg::var_exists \
-    barg::is_in_arr \
-    barg::normalize_args \
-    barg::validate_numeric \
-    barg::param_set \
-    barg::colorize \
-    barg::gen_help_message \
-    barg::dynamic_completion \
-    barg::nucompletion_adapter \
-    barg::exit_msg \
-    barg::levenshtein \
-    barg::closest \
-    barg::option_signature \
-    barg::command_path \
-    barg::usage_line \
-    barg::help_hint \
-    barg::commands_hint \
-    barg::runtime_error \
-    barg::unknown_flag_error \
+  local __all_names_to_k=()
+  compgen -A function -V __all_names_to_k barg::
+  unset -f "${__all_names_to_k[@]}" \
     __print_flag_line \
-    __barg_make_optstr \
-    barg::unload
+    __barg_make_optstr
 
-  unset -v __barg_opts __barg_palette __barg_subcommands \
-    __barg_usage_line __barg_help_hint __barg_commands_hint \
-    __barg_command_path __barg_option_sig __barg_closest \
-    __barg_levenshtein __barg_optstr
+  compgen -A variable -V __all_names_to_k __barg
+  unset -v "${__all_names_to_k[@]}"
 }
 
 function barg::nucompletion_adapter {
@@ -713,6 +696,13 @@ function barg::gen_help_message {
   local clstr="${__barg_palette[str]}"
   local clany="${__barg_palette[any]}"
 
+  local help_short="${__barg_opts[help_short]}"
+  local help_long="${__barg_opts[help_long]}"
+  local help_desc="${__barg_opts[help_desc]}"
+  local help_short_flag="" help_long_flag=""
+  [[ -n "${help_short}" ]] && help_short_flag="-${help_short}"
+  [[ -n "${help_long}" ]] && help_long_flag="--${help_long}"
+
   local prognam="${__barg_opts[argv_zero]}"
   local __all_subcommands=("${!__barg_subcommands[@]}")
   local scmd_str=""
@@ -870,7 +860,7 @@ function barg::gen_help_message {
       done
     fi
   done
-  __barg_make_optstr "-h" "--help"
+  __barg_make_optstr "${help_short_flag}" "${help_long_flag}"
   ((${#__barg_optstr} > max_optstr)) && max_optstr=${#__barg_optstr}
   local width="${max_optstr}"
   ((width < 24)) && width=24
@@ -960,8 +950,8 @@ function barg::gen_help_message {
     fi
   done
 
-  __barg_make_optstr "-h" "--help"
-  __print_flag_line "${__barg_optstr}" "flag" "Show this help message and exit" "" "${width}"
+  __barg_make_optstr "${help_short_flag}" "${help_long_flag}"
+  __print_flag_line "${__barg_optstr}" "flag" "${help_desc}" "" "${width}"
   [[ -z "${__barg_opts[epilog_lines]}" || -n "${BARG_SUBCOMMAND}" ]] && return
 
   declare -n epilogs="${__barg_opts[epilog_lines]}"
@@ -996,9 +986,11 @@ function barg::dynamic_completion {
 
     [[ "${__barg_opts[subcommand_required]}" == 'true' ]] && {
       if [[ "${__barg_opts[help_enabled]}" == 'true' && "${curr}" == '-'* ]]; then
-        local desc="Show this help message and exit"
-        [[ "--help" == "${curr}"* ]] && printf -- "--help\t1\t%-10s %s\n" "flag" "${desc}"
-        [[ "-h" == "${curr}"* ]] && printf -- "-h\t1\t%-10s %s\n" "flag" "${desc}"
+        local desc="${__barg_opts[help_desc]}"
+        local hshort="${__barg_opts[help_short]}"
+        local hlong="${__barg_opts[help_long]}"
+        [[ -n "${hlong}" && "--${hlong}" == "${curr}"* ]] && printf -- "--%s\t1\t%-10s %s\n" "${hlong}" "flag" "${desc}"
+        [[ -n "${hshort}" && "-${hshort}" == "${curr}"* ]] && printf -- "-%s\t1\t%-10s %s\n" "${hshort}" "flag" "${desc}"
       fi
       return 0
     }
@@ -1141,13 +1133,15 @@ function barg::dynamic_completion {
 
   ${should_complete} || return
 
-  # in the main function, -h/--help was already found or not
+  # in the main function, the help flag was already found or not
   if ! ${help_message_generation} && [[ "${__barg_opts[help_enabled]}" == 'true' ]]; then
     param=""
-    short="-h"
-    long="--help"
+    short=""
+    long=""
+    [[ -n "${__barg_opts[help_short]}" ]] && short="-${__barg_opts[help_short]}"
+    [[ -n "${__barg_opts[help_long]}" ]] && long="--${__barg_opts[help_long]}"
     type="flag"
-    desc="Show this help message and exit"
+    desc="${__barg_opts[help_desc]}"
     is_req=""
     is_vec=""
     __print_flag_line
@@ -1155,6 +1149,1083 @@ function barg::dynamic_completion {
 
   printf '%s' "${long_opts[@]}" "${short_opts[@]}"
   return
+}
+
+function barg::schema_plain_len {
+  local s="${1}"
+  local pre="${s%%$__barg_schema_special}"
+  __barg_schema_len=${#pre}
+}
+
+function barg::schema_comment_len {
+  local s="${1}"
+  local nl=$'\n'
+  local pre="${s%%$nl*}"
+  __barg_schema_len=${#pre}
+}
+
+function barg::schema_dq_len {
+  local rest="${1:1}"
+  local consumed=1
+  while true; do
+    local pre="${rest%%\"*}"
+    if [[ "${pre}" == "${rest}" ]]; then
+      __barg_schema_len=0
+      return 1
+    fi
+    local bs="${pre##*[!\\]}"
+    consumed=$((consumed + ${#pre} + 1))
+    if ((${#bs} % 2 == 0)); then
+      __barg_schema_len=$consumed
+      return 0
+    fi
+    rest="${rest:${#pre}+1}"
+  done
+}
+
+function barg::schema_sq_len {
+  local rest="${1:1}"
+  local consumed=1
+  while true; do
+    local pre="${rest%%\'*}"
+    if [[ "${pre}" == "${rest}" ]]; then
+      __barg_schema_len=0
+      return 1
+    fi
+    consumed=$((consumed + ${#pre} + 1))
+    if [[ "${rest:${#pre}+1:1}" == "'" ]]; then
+      consumed=$((consumed + 1))
+      rest="${rest:${#pre}+2}"
+      continue
+    fi
+    __barg_schema_len=$consumed
+    return 0
+  done
+}
+
+function barg::schema_trim_left {
+  local -n __s="${1}"
+  __s="${__s#"${__s%%[![:space:]]*}"}"
+}
+
+function barg::schema_expect_char {
+  local -n __arg="${1}"
+  local expected="${2}"
+  local ws="${__arg%%[![:space:]]*}"
+  local __rest="${__arg#"${ws}"}"
+  local ch="${__rest:0:1}"
+  if [[ "${ch}" == "${expected}" ]]; then
+    __arg="${__rest:1}"
+    return 0
+  fi
+  __arg="${__rest}"
+  return 1
+}
+
+function barg::schema_read_word {
+  local -n __arg="${1}"
+  local -n __out="${2}"
+  local ws="${__arg%%[![:space:]]*}"
+  local __rest="${__arg#"${ws}"}"
+  local stop="${__barg_schema_stop}"
+  local __word="${__rest%%$stop*}"
+  __arg="${__rest:${#__word}}"
+  __out="${__word}"
+  [[ -n "${__word}" ]]
+}
+
+function barg::schema_peek_word {
+  local s="${1}"
+  local ws="${s%%[![:space:]]*}"
+  local __rest="${s#"${ws}"}"
+  local stop="${__barg_schema_stop}"
+  __barg_schema_word="${__rest%%$stop*}"
+}
+
+function barg::schema_read_string {
+  local -n __arg="${1}"
+  local -n __out="${2}"
+  local ws="${__arg%%[![:space:]]*}"
+  local __rest="${__arg#"${ws}"}"
+  local ch="${__rest:0:1}"
+  if [[ "${ch}" == '"' ]]; then
+    if ! barg::schema_dq_len "${__rest}"; then
+      __arg="${__rest}"
+      __out=""
+      return 1
+    fi
+    local token="${__rest:0:${__barg_schema_len}}"
+    local inner="${token:1:${#token}-2}"
+    inner="${inner//\\\\/$'\x1f'}"
+    inner="${inner//\\n/$'\n'}"
+    inner="${inner//\\t/$'\t'}"
+    inner="${inner//\\r/$'\r'}"
+    inner="${inner//\\\"/\"}"
+    inner="${inner//$'\x1f'/\\}"
+    __arg="${__rest:${#token}}"
+    __out="${inner}"
+    return 0
+  fi
+  if [[ "${ch}" == "'" ]]; then
+    if ! barg::schema_sq_len "${__rest}"; then
+      __arg="${__rest}"
+      __out=""
+      return 1
+    fi
+    local token="${__rest:0:${__barg_schema_len}}"
+    local inner="${token:1:${#token}-2}"
+    inner="${inner//\'\'/\'}"
+    __arg="${__rest:${#token}}"
+    __out="${inner}"
+    return 0
+  fi
+  __arg="${__rest}"
+  __out=""
+  return 1
+}
+
+function barg::schema_strip_comments {
+  local -n __s="${1}"
+  local rest="${__s}"
+  local -a out=()
+  while [[ -n "${rest}" ]]; do
+    barg::schema_plain_len "${rest}"
+    local n="${__barg_schema_len}"
+    if ((n > 0)); then
+      out+=("${rest:0:n}")
+      rest="${rest:n}"
+      [[ -z "${rest}" ]] && break
+    fi
+    local ch="${rest:0:1}"
+    case "${ch}" in
+      '"')
+        if barg::schema_dq_len "${rest}"; then
+          n="${__barg_schema_len}"
+          out+=("${rest:0:n}")
+          rest="${rest:n}"
+        else
+          out+=("${ch}")
+          rest="${rest:1}"
+        fi
+        ;;
+      "'")
+        if barg::schema_sq_len "${rest}"; then
+          n="${__barg_schema_len}"
+          out+=("${rest:0:n}")
+          rest="${rest:n}"
+        else
+          out+=("${ch}")
+          rest="${rest:1}"
+        fi
+        ;;
+      '#')
+        barg::schema_comment_len "${rest}"
+        n="${__barg_schema_len}"
+        rest="${rest:n}"
+        ;;
+      *)
+        out+=("${ch}")
+        rest="${rest:1}"
+        ;;
+    esac
+  done
+  local IFS=''
+  __s="${out[*]}"
+}
+
+function barg::schema_find_block_end {
+  local s="${1}"
+  local start="${2}"
+  local consumed=$((start + 1))
+  local rest="${s:consumed}"
+  local depth=1
+  while [[ -n "${rest}" ]]; do
+    barg::schema_plain_len "${rest}"
+    local n="${__barg_schema_len}"
+    if ((n > 0)); then
+      consumed=$((consumed + n))
+      rest="${rest:n}"
+      [[ -z "${rest}" ]] && break
+    fi
+    local ch="${rest:0:1}"
+    case "${ch}" in
+      '"')
+        if barg::schema_dq_len "${rest}"; then
+          n="${__barg_schema_len}"
+          consumed=$((consumed + n))
+          rest="${rest:n}"
+        else
+          consumed=$((consumed + 1))
+          rest="${rest:1}"
+        fi
+        ;;
+      "'")
+        if barg::schema_sq_len "${rest}"; then
+          n="${__barg_schema_len}"
+          consumed=$((consumed + n))
+          rest="${rest:n}"
+        else
+          consumed=$((consumed + 1))
+          rest="${rest:1}"
+        fi
+        ;;
+      '#')
+        barg::schema_comment_len "${rest}"
+        n="${__barg_schema_len}"
+        consumed=$((consumed + n))
+        rest="${rest:n}"
+        ;;
+      '{')
+        depth=$((depth + 1))
+        consumed=$((consumed + 1))
+        rest="${rest:1}"
+        ;;
+      '}')
+        depth=$((depth - 1))
+        if ((depth == 0)); then
+          __barg_schema_end="${consumed}"
+          return 0
+        fi
+        consumed=$((consumed + 1))
+        rest="${rest:1}"
+        ;;
+      *)
+        consumed=$((consumed + 1))
+        rest="${rest:1}"
+        ;;
+    esac
+  done
+  __barg_schema_end=-1
+  return 1
+}
+
+function barg::schema_extract_block {
+  local -n __arg="${1}"
+  local -n __out="${2}"
+  barg::schema_trim_left __arg
+  [[ "${__arg:0:1}" == '{' ]] || return 1
+  barg::schema_find_block_end "${__arg}" 0 || return 1
+  local end="${__barg_schema_end}"
+  __out="${__arg:1:end-1}"
+  __arg="${__arg:end+1}"
+  return 0
+}
+
+function barg::schema_quote {
+  local s="${1}"
+  s="${s//\\/\\\\}"
+  s="${s//\"/\\\"}"
+  __barg_schema_quoted="\"${s}\""
+}
+
+function barg::schema_parse_meta {
+  local obj="${1}"
+  local is_root="${2}"
+  local cmd_name="${3:-}"
+  local apply="${4:-true}"
+  local key val raw
+  while [[ "${obj}" =~ ^${__obi_regex__} ]]; do
+    key="${BASH_REMATCH[1]}"
+    raw="${BASH_REMATCH[2]}"
+    if [[ "${raw:0:1}" == '"' ]]; then
+      val="${BASH_REMATCH[3]}"
+      val="${val//\\\\/$'\x1f'}"
+      val="${val//\\n/$'\n'}"
+      val="${val//\\t/$'\t'}"
+      val="${val//\\r/$'\r'}"
+      val="${val//\\\"/\"}"
+      val="${val//$'\x1f'/\\}"
+    elif [[ "${raw:0:1}" == "'" ]]; then
+      val="${BASH_REMATCH[5]}"
+      val="${val//\'\'/\'}"
+    else
+      val="${BASH_REMATCH[7]}"
+    fi
+    obj="${obj:${#BASH_REMATCH[0]}}"
+    case "${key}" in
+      name)
+        if ${apply} && [[ -n "${is_root}" ]]; then
+          __barg_opts[argv_zero]="${val}"
+        fi
+        ;;
+      summary | desc)
+        if [[ -n "${is_root}" ]]; then
+          ${apply} && __barg_opts[summary]="${val}"
+        elif [[ -n "${cmd_name}" ]]; then
+          __barg_schema_meta_summary="${val}"
+        fi
+        ;;
+      version | author)
+        ;;
+      show_defaults)
+        if ${apply}; then
+          if [[ -n "${is_root}" ]]; then
+            __barg_opts[show_defaults]="${val}"
+          elif [[ "${val}" == 'true' ]]; then
+            __barg_opts[show_defaults]="true"
+          fi
+        fi
+        ;;
+      subcommand_required)
+        if ${apply} && [[ -n "${is_root}" ]]; then
+          __barg_opts[subcommand_required]="${val}"
+        fi
+        ;;
+      epilog | examples)
+        if ${apply} && [[ -n "${is_root}" ]]; then
+          mapfile -t __barg_epilog_lines <<< "${val}"
+          __barg_opts[epilog_lines]="__barg_epilog_lines"
+        fi
+        ;;
+      spare_args_var)
+        if [[ -n "${is_root}" ]]; then
+          if ${apply}; then
+            case "${val}" in
+              '+'* | '*'*) __barg_opts[spare_args_var]="${val}" ;;
+              *) __barg_opts[spare_args_var]="*${val}" ;;
+            esac
+          fi
+        elif [[ -n "${cmd_name}" ]]; then
+          __barg_schema_meta_spare="${val}"
+        fi
+        ;;
+      *)
+        barg::exit_msg "Invalid meta key" "Unknown meta key {acc}${key}{r}"
+        ;;
+    esac
+  done
+}
+
+function barg::schema_check_ident {
+  local var="${1}"
+  if [[ ! "${var}" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]]; then
+    barg::exit_msg "Invalid variable name" "Variable name {acc}${var}{r} is not valid"
+  fi
+  barg::is_in_arr "${var}" "${__ilegal_var_names__[@]}" \
+    && barg::exit_msg "Ilegal variable name" "{acc}${var}{r} is a reserved variable name."
+}
+
+function barg::schema_parse_option {
+  local -n __str="${1}"
+  local is_req="${2}"
+  local pinned="${3}"
+  local scope="${4}"
+  local flag_spec="${5}"
+  local type_word default="" var desc=""
+  if ! barg::schema_expect_char __str ':'; then
+    barg::exit_msg "Invalid declaration" "Expected ':' after {acc}${flag_spec}{r}"
+  fi
+  barg::schema_read_word __str type_word || barg::exit_msg "Invalid declaration" "Missing type for {acc}${flag_spec}{r}"
+  local param_type="" enum_type="" is_vec=""
+  case "${type_word}" in
+    str) param_type="str" ;;
+    int) param_type="int" ;;
+    num) param_type="num" ;;
+    float) param_type="float" ;;
+    pid) param_type="int" ;;
+    flag) param_type="flag" ;;
+    strs) param_type="str"; is_vec="s" ;;
+    ints) param_type="int"; is_vec="s" ;;
+    nums) param_type="num"; is_vec="s" ;;
+    floats) param_type="float"; is_vec="s" ;;
+    pids) param_type="int"; is_vec="s" ;;
+    *)
+      local kind="${__barg_type_kind[${type_word}]:-}"
+      if [[ -z "${kind}" ]]; then
+        barg::exit_msg "Unknown type" "Type {acc}${type_word}{r} is not defined"
+      fi
+      case "${kind}" in
+        enum)
+          param_type="set"
+          enum_type="${type_word}"
+          ;;
+        range) param_type="int" ;;
+        regex) param_type="str" ;;
+      esac
+      ;;
+  esac
+  if [[ -n "${is_req}" && "${param_type}" == 'flag' ]]; then
+    barg::exit_msg "Invalid declaration" "A required flag makes no sense"
+  fi
+  if ${pinned} && [[ -n "${is_req}" ]]; then
+    barg::exit_msg "Invalid pin" "pin set is not allowed"
+  fi
+  if [[ -z "${is_req}" && "${param_type}" != 'flag' ]]; then
+    if [[ -n "${is_vec}" ]]; then
+      barg::schema_read_string __str default || default=""
+    elif ! barg::schema_read_string __str default; then
+      barg::exit_msg "Invalid declaration" "Expected a quoted default value for {acc}${flag_spec}{r}"
+    fi
+  fi
+  if ! barg::schema_expect_char __str '=' || ! barg::schema_expect_char __str '>'; then
+    barg::exit_msg "Invalid declaration" "Expected '=>' before output variable for {acc}${flag_spec}{r}"
+  fi
+  barg::schema_read_word __str var || barg::exit_msg "Invalid declaration" "Missing output variable for {acc}${flag_spec}{r}"
+  barg::schema_check_ident "${var}"
+  if ! barg::schema_read_string __str desc; then
+    desc=""
+  fi
+  local effective_scope="${scope}"
+  if ${pinned} && [[ "${scope}" == '@' ]]; then
+    effective_scope=""
+  fi
+  __signatures+=("${flag_spec}")
+  __types+=("${param_type}")
+  __variables+=("${var}")
+  __defaults+=("${default}")
+  __flags+=("${is_req}${is_vec}")
+  __descriptions+=("${desc}")
+  __barg_scopes+=("${effective_scope}")
+  if [[ -n "${enum_type}" ]]; then
+    __barg_additional_val+=("${__barg_type_values[${enum_type}]}")
+    __barg_additional_names+=("")
+    local descs_str="${__barg_type_descs[${enum_type}]:-}"
+    if [[ -n "${descs_str}" ]]; then
+      local -a labels=()
+      local line
+      while IFS= read -r line; do labels+=("${line}"); done <<< "${descs_str}"
+      declare -ga "BARG_SET_LABELS_${var}"
+      local -n labels_ref="BARG_SET_LABELS_${var}"
+      labels_ref=("${labels[@]}")
+    fi
+  fi
+  if ${pinned}; then
+    __barg_pinned_vars["${var}"]=1
+  fi
+}
+
+function barg::schema_parse_switch {
+  local -n __str="${1}"
+  local is_req="${2}"
+  local pinned="${3}"
+  local scope="${4}"
+  local name default="" var value_var="" body object_body="" arg_spec arg_val arg_desc
+  if ${pinned} && [[ -n "${is_req}" ]]; then
+    barg::exit_msg "Invalid pin" "pin set switch is not allowed"
+  fi
+  if ! barg::schema_read_string __str name; then
+    barg::exit_msg "Invalid switch" "Expected a quoted switch name"
+  fi
+  if [[ -z "${is_req}" ]]; then
+    barg::schema_trim_left __str
+    local ch="${__str:0:1}"
+    if [[ "${ch}" == '"' || "${ch}" == "'" ]]; then
+      barg::schema_read_string __str default || barg::exit_msg "Invalid switch" "Unterminated default string"
+    fi
+  fi
+  if ! barg::schema_expect_char __str '=' || ! barg::schema_expect_char __str '>'; then
+    barg::exit_msg "Invalid switch" "Expected '=>' before output variable"
+  fi
+  barg::schema_read_word __str var || barg::exit_msg "Invalid switch" "Missing output variable"
+  barg::schema_check_ident "${var}"
+  barg::schema_trim_left __str
+  if [[ "${__str:0:1}" != '{' ]]; then
+    barg::schema_read_word __str value_var || barg::exit_msg "Invalid switch" "Missing switch block"
+  fi
+  if ! barg::schema_extract_block __str body; then
+    barg::exit_msg "Invalid switch" "Expected '{' to start switch arguments"
+  fi
+  local args="${body}"
+  while true; do
+    barg::schema_trim_left args
+    [[ -z "${args}" ]] && break
+    barg::schema_read_word args arg_spec || break
+    if ! barg::schema_expect_char args ':'; then
+      barg::exit_msg "Invalid switch" "Expected ':' after {acc}${arg_spec}{r}"
+    fi
+    barg::schema_trim_left args
+    local ch="${args:0:1}"
+    if [[ "${ch}" == '"' || "${ch}" == "'" ]]; then
+      barg::schema_read_string args arg_val || barg::exit_msg "Invalid switch" "Unterminated value string"
+      if ! barg::schema_read_string args arg_desc; then
+        barg::exit_msg "Invalid switch" "Expected description string for {acc}${arg_spec}{r}"
+      fi
+      barg::schema_quote "${arg_val}"
+      local qval="${__barg_schema_quoted}"
+      barg::schema_quote "${arg_desc}"
+      local qdesc="${__barg_schema_quoted}"
+      object_body+="${arg_spec}: ${qval} h${qdesc}"$'\n'
+    else
+      barg::exit_msg "Unsupported switch" "Value-taking switch arguments are not supported yet"
+    fi
+  done
+  local effective_scope="${scope}"
+  if ${pinned} && [[ "${scope}" == '@' ]]; then
+    effective_scope=""
+  fi
+  __signatures+=("")
+  __types+=("switch")
+  __variables+=("${var}")
+  __defaults+=("${default}")
+  __flags+=("${is_req}")
+  __descriptions+=("")
+  __barg_scopes+=("${effective_scope}")
+  __barg_additional_names+=("${name}")
+  __barg_additional_val+=("${object_body}")
+  if ${pinned}; then
+    __barg_pinned_vars["${var}"]=1
+  fi
+}
+
+function barg::schema_parse_def {
+  local -n __str="${1}"
+  local name kind word min max val desc
+  barg::schema_read_word __str name || barg::exit_msg "Invalid def" "Missing type name"
+  if ! barg::schema_expect_char __str ':'; then
+    barg::exit_msg "Invalid def" "Expected ':' after type name {acc}${name}{r}"
+  fi
+  barg::schema_trim_left __str
+  local ch="${__str:0:1}"
+  if [[ "${ch}" == '"' || "${ch}" == "'" ]]; then
+    local pattern transform
+    barg::schema_read_string __str pattern || barg::exit_msg "Invalid def" "Unterminated regex pattern"
+    if ! barg::schema_expect_char __str '-' || ! barg::schema_expect_char __str '>'; then
+      barg::exit_msg "Invalid def" "Expected '->' in regex type {acc}${name}{r}"
+    fi
+    barg::schema_read_string __str transform || barg::exit_msg "Invalid def" "Unterminated transform string"
+    __barg_type_kind["${name}"]="regex"
+    __barg_type_pattern["${name}"]="${pattern}"
+    __barg_type_transform["${name}"]="${transform}"
+    return
+  fi
+  barg::schema_read_word __str kind || barg::exit_msg "Invalid def" "Missing type kind for {acc}${name}{r}"
+  case "${kind}" in
+    enum)
+      if ! barg::schema_expect_char __str '['; then
+        barg::exit_msg "Invalid def" "Expected '[' after enum"
+      fi
+      local -a values=() descs=()
+      local has_desc=false
+      while true; do
+        barg::schema_trim_left __str
+        [[ "${__str:0:1}" == ']' ]] && {
+          __str="${__str:1}"
+          break
+        }
+        if ! barg::schema_read_string __str val; then
+          barg::exit_msg "Invalid def" "Expected a quoted enum value"
+        fi
+        values+=("${val}")
+        barg::schema_trim_left __str
+        ch="${__str:0:1}"
+        if [[ "${ch}" == '"' || "${ch}" == "'" ]]; then
+          barg::schema_read_string __str desc || barg::exit_msg "Invalid def" "Unterminated enum description"
+          descs+=("${desc}")
+          [[ -n "${desc}" ]] && has_desc=true
+        else
+          descs+=("")
+        fi
+        barg::schema_trim_left __str
+        ch="${__str:0:1}"
+        if [[ "${ch}" == ',' ]]; then
+          __str="${__str:1}"
+        elif [[ "${ch}" == ']' ]]; then
+          __str="${__str:1}"
+          break
+        fi
+      done
+      local quoted_values=""
+      local i
+      for ((i = 0; i < ${#values[@]}; i++)); do
+        barg::schema_quote "${values[i]}"
+        quoted_values+="${__barg_schema_quoted} "
+      done
+      quoted_values="${quoted_values% }"
+      __barg_type_kind["${name}"]="enum"
+      __barg_type_values["${name}"]="${quoted_values}"
+      if ${has_desc}; then
+        local descs_str=""
+        for ((i = 0; i < ${#descs[@]}; i++)); do
+          descs_str+="${descs[i]}"$'\n'
+        done
+        descs_str="${descs_str%$'\n'}"
+        __barg_type_descs["${name}"]="${descs_str}"
+      else
+        __barg_type_descs["${name}"]=""
+      fi
+      ;;
+    range)
+      barg::schema_read_word __str word || barg::exit_msg "Invalid def" "Missing range bounds"
+      if [[ "${word}" == *..* ]]; then
+        min="${word%%..*}"
+        max="${word#*..}"
+        if [[ -z "${max}" ]]; then
+          barg::schema_read_word __str max || barg::exit_msg "Invalid def" "Missing range max"
+        fi
+      else
+        min="${word}"
+        if ! barg::schema_expect_char __str '.' || ! barg::schema_expect_char __str '.'; then
+          barg::exit_msg "Invalid def" "Expected 'min..max' in range type"
+        fi
+        barg::schema_read_word __str max || barg::exit_msg "Invalid def" "Missing range max"
+      fi
+      __barg_type_kind["${name}"]="range"
+      __barg_type_min["${name}"]="${min}"
+      __barg_type_max["${name}"]="${max}"
+      ;;
+    *)
+      barg::exit_msg "Invalid def" "Unknown type kind {acc}${kind}{r}"
+      ;;
+  esac
+}
+
+function barg::schema_parse_shape {
+  local -n __str="${1}"
+  if ! barg::schema_expect_char __str ':'; then
+    barg::exit_msg "Invalid shape" "Expected ':' after shape"
+  fi
+  __str="${__str#"${__str%%[![:blank:]]*}"}"
+  while [[ "${__str:0:1}" == $'\n' ]]; do
+    __str="${__str:1}"
+    __str="${__str#"${__str%%[![:blank:]]*}"}"
+  done
+  if [[ "${__str}" == *$'\n'* ]]; then
+    __barg_schema_shape="${__str%%$'\n'*}"
+    __str="${__str#*$'\n'}"
+  else
+    __barg_schema_shape="${__str}"
+    __str=""
+  fi
+}
+
+function barg::schema_parse_help {
+  local -n __str="${1}"
+  local pinned="${2:-false}"
+  barg::schema_trim_left __str
+  if [[ -z "${__str}" || "${__str:0:1}" == '}' ]]; then
+    __barg_opts[help_enabled]=true
+    __barg_opts[help_short]='h'
+    __barg_opts[help_long]='help'
+    __barg_opts[help_desc]='Show this help message and exit'
+    return
+  fi
+  barg::schema_peek_word "${__str}"
+  local word="${__barg_schema_word}"
+  if [[ -z "${word}" ]]; then
+    __barg_opts[help_enabled]=true
+    __barg_opts[help_short]='h'
+    __barg_opts[help_long]='help'
+    __barg_opts[help_desc]='Show this help message and exit'
+    return
+  fi
+  case "${word}" in
+    command | shape | meta | def | let | set | pin | unpin | help)
+      __barg_opts[help_enabled]=true
+      __barg_opts[help_short]='h'
+      __barg_opts[help_long]='help'
+      __barg_opts[help_desc]='Show this help message and exit'
+      return
+      ;;
+  esac
+  barg::schema_read_word __str word
+  if [[ "${word}" == '-' ]]; then
+    __barg_opts[help_enabled]=false
+    return
+  fi
+  local desc="Show this help message and exit"
+  local ident=""
+  local desc_set=false
+  while true; do
+    barg::schema_trim_left __str
+    local ch="${__str:0:1}"
+    if [[ -z "${ch}" || "${ch}" == '}' ]]; then
+      break
+    fi
+    if [[ "${ch}" == '"' || "${ch}" == "'" ]]; then
+      if ${desc_set}; then
+        break
+      fi
+      barg::schema_read_string __str desc || break
+      desc_set=true
+      continue
+    fi
+    barg::schema_peek_word "${__str}"
+    local next="${__barg_schema_word}"
+    if [[ -z "${next}" ]]; then
+      break
+    fi
+    case "${next}" in
+      command | shape | meta | def | let | set | pin | unpin | help)
+        break
+        ;;
+    esac
+    if [[ -n "${ident}" ]]; then
+      break
+    fi
+    barg::schema_read_word __str ident
+  done
+  if [[ -n "${ident}" ]]; then
+    barg::schema_check_ident "${ident}"
+    local scope=""
+    if [[ -z "${__barg_schema_current_cmd}" ]]; then
+      if ${pinned}; then scope=""; else scope="@"; fi
+    fi
+    __signatures+=("${word}")
+    __types+=("flag")
+    __variables+=("${ident}")
+    __defaults+=("")
+    __flags+=("")
+    __descriptions+=("${desc}")
+    __barg_scopes+=("${scope}")
+    __barg_opts[help_enabled]=false
+  else
+    local hshort="" hlong=""
+    if [[ "${word}" == */* ]]; then
+      hshort="${word%%/*}"
+      hlong="${word#*/}"
+    elif ((${#word} > 1)); then
+      hlong="${word}"
+    else
+      hshort="${word}"
+    fi
+    __barg_opts[help_enabled]=true
+    __barg_opts[help_short]="${hshort}"
+    __barg_opts[help_long]="${hlong}"
+    __barg_opts[help_desc]="${desc}"
+  fi
+}
+
+function barg::schema_remove_var {
+  local var="${1}"
+  [[ -n "${__barg_pinned_vars[${var}]:-}" ]] || return 0
+  local -a new_sig=() new_types=() new_flags=() new_vars=() new_defs=() new_descs=() new_scopes=() new_add_val=() new_add_names=()
+  local -a old_add_val=("${__barg_additional_val[@]}")
+  local -a old_add_names=("${__barg_additional_names[@]}")
+  local i t av an
+  for ((i = 0; i < ${#__variables[@]}; i++)); do
+    t="${__types[i]}"
+    av=""
+    an=""
+    if [[ "${t}" == 'switch' || "${t}" == 'set' ]]; then
+      av="${old_add_val[0]}"
+      old_add_val=("${old_add_val[@]:1}")
+      an="${old_add_names[0]}"
+      old_add_names=("${old_add_names[@]:1}")
+    fi
+    if [[ "${__variables[i]}" == "${var}" ]]; then
+      continue
+    fi
+    new_sig+=("${__signatures[i]}")
+    new_types+=("${t}")
+    new_flags+=("${__flags[i]}")
+    new_vars+=("${__variables[i]}")
+    new_defs+=("${__defaults[i]}")
+    new_descs+=("${__descriptions[i]}")
+    new_scopes+=("${__barg_scopes[i]:-}")
+    if [[ "${t}" == 'switch' || "${t}" == 'set' ]]; then
+      new_add_val+=("${av}")
+      new_add_names+=("${an}")
+    fi
+  done
+  __signatures=("${new_sig[@]}")
+  __types=("${new_types[@]}")
+  __flags=("${new_flags[@]}")
+  __variables=("${new_vars[@]}")
+  __defaults=("${new_defs[@]}")
+  __descriptions=("${new_descs[@]}")
+  __barg_scopes=("${new_scopes[@]}")
+  __barg_additional_val=("${new_add_val[@]}")
+  __barg_additional_names=("${new_add_names[@]}")
+  unset "__barg_pinned_vars[${var}]"
+}
+
+function barg::schema_filter_root_only {
+  local -a new_sig=() new_types=() new_flags=() new_vars=() new_defs=() new_descs=() new_scopes=() new_add_val=() new_add_names=()
+  local -a old_add_val=("${__barg_additional_val[@]}")
+  local -a old_add_names=("${__barg_additional_names[@]}")
+  local i t av an
+  for ((i = 0; i < ${#__variables[@]}; i++)); do
+    t="${__types[i]}"
+    av=""
+    an=""
+    if [[ "${t}" == 'switch' || "${t}" == 'set' ]]; then
+      av="${old_add_val[0]}"
+      old_add_val=("${old_add_val[@]:1}")
+      an="${old_add_names[0]}"
+      old_add_names=("${old_add_names[@]:1}")
+    fi
+    if [[ "${__barg_scopes[i]:-}" == '@' ]]; then
+      continue
+    fi
+    new_sig+=("${__signatures[i]}")
+    new_types+=("${t}")
+    new_flags+=("${__flags[i]}")
+    new_vars+=("${__variables[i]}")
+    new_defs+=("${__defaults[i]}")
+    new_descs+=("${__descriptions[i]}")
+    new_scopes+=("${__barg_scopes[i]:-}")
+    if [[ "${t}" == 'switch' || "${t}" == 'set' ]]; then
+      new_add_val+=("${av}")
+      new_add_names+=("${an}")
+    fi
+  done
+  __signatures=("${new_sig[@]}")
+  __types=("${new_types[@]}")
+  __flags=("${new_flags[@]}")
+  __variables=("${new_vars[@]}")
+  __defaults=("${new_defs[@]}")
+  __descriptions=("${new_descs[@]}")
+  __barg_scopes=("${new_scopes[@]}")
+  __barg_additional_val=("${new_add_val[@]}")
+  __barg_additional_names=("${new_add_names[@]}")
+}
+
+function barg::schema_collect_block {
+  local -n __src_lines="${1}"
+  local start="${2}"
+  local rest="${3}"
+  local -n __body="${4}"
+  local -n __next="${5}"
+  local -n __out_lines="${6}"
+  __out_lines=()
+  __barg_schema_block_single=false
+  local prefix="${rest%%\{*}"
+  if [[ "${prefix}" == "${rest}" ]]; then
+    __body=""
+    __next=$((start + 1))
+    return 1
+  fi
+  local open_idx=${#prefix}
+  local after="${rest:open_idx+1}"
+  local suffix="${after##*\}}"
+  if [[ "${suffix}" != "${after}" ]]; then
+    local close_idx=$((${#after} - ${#suffix} - 1))
+    local content="${after:0:close_idx}"
+    __out_lines=("${content}")
+    __body="${content}"
+    __next=$((start + 1))
+    __barg_schema_block_single=true
+    return 0
+  fi
+  local depth=1
+  if [[ -n "${after//[[:space:]]/}" ]]; then
+    __out_lines+=("${after}")
+  fi
+  local i=$((start + 1))
+  local count=${#__src_lines[@]}
+  local line closed=false
+  while ((i < count)); do
+    line="${__src_lines[i]}"
+    local t="${line#"${line%%[![:space:]]*}"}"
+    t="${t%"${t##*[![:space:]]}"}"
+    if [[ "${t}" == *'{'* && "${t}" == *'}'* ]]; then
+      __out_lines+=("${line}")
+      i=$((i + 1))
+      continue
+    fi
+    if [[ "${t}" == *'}' ]]; then
+      depth=$((depth - 1))
+      if ((depth == 0)); then
+        if [[ "${t}" != '}' ]]; then
+          local before="${line%\}*}"
+          [[ -n "${before//[[:space:]]/}" ]] && __out_lines+=("${before}")
+        fi
+        closed=true
+        i=$((i + 1))
+        break
+      fi
+      __out_lines+=("${line}")
+      i=$((i + 1))
+      continue
+    fi
+    if [[ "${t}" == *'{' ]]; then
+      depth=$((depth + 1))
+    fi
+    __out_lines+=("${line}")
+    i=$((i + 1))
+  done
+  local IFS=$'\n'
+  __body="${__out_lines[*]}"
+  __next=$i
+  ${closed} && return 0
+  return 1
+}
+
+function barg::schema_scan_command_meta_lines {
+  local -n __lines="${1}"
+  local cmd_name="${2}"
+  __barg_schema_meta_summary=""
+  __barg_schema_meta_spare=""
+  local i=0 count=${#__lines[@]}
+  local line rest word body next
+  local -a __block_lines=()
+  while ((i < count)); do
+    line="${__lines[i]}"
+    line="${line#"${line%%[![:space:]]*}"}"
+    if [[ -z "${line}" ]]; then
+      ((i++))
+      continue
+    fi
+    [[ "${line:0:1}" == '}' ]] && break
+    rest="${line}"
+    barg::schema_read_word rest word || {
+      ((i++))
+      continue
+    }
+    case "${word}" in
+      meta)
+        if barg::schema_collect_block __lines "$i" "${rest}" body next __block_lines; then
+          local re_sum_dq='(summary|desc)[[:space:]]*:[[:space:]]*"([^"]*)"'
+          local re_sum_sq="(summary|desc)[[:space:]]*:[[:space:]]*'([^']*)'"
+          local re_spare_dq='spare_args_var[[:space:]]*:[[:space:]]*"([^"]*)"'
+          local re_spare_sq="spare_args_var[[:space:]]*:[[:space:]]*'([^']*)'"
+          if [[ "${body}" =~ ${re_sum_dq} ]]; then
+            __barg_schema_meta_summary="${BASH_REMATCH[2]}"
+          elif [[ "${body}" =~ ${re_sum_sq} ]]; then
+            __barg_schema_meta_summary="${BASH_REMATCH[2]}"
+          fi
+          if [[ "${body}" =~ ${re_spare_dq} ]]; then
+            __barg_schema_meta_spare="${BASH_REMATCH[1]}"
+          elif [[ "${body}" =~ ${re_spare_sq} ]]; then
+            __barg_schema_meta_spare="${BASH_REMATCH[1]}"
+          fi
+        fi
+        return 0
+        ;;
+      command)
+        barg::schema_read_string rest _discard || true
+        barg::schema_collect_block __lines "$i" "${rest}" body next __block_lines || true
+        i=$next
+        ;;
+      *)
+        ((i++))
+        ;;
+    esac
+  done
+}
+
+function barg::schema_parse_lines {
+  local -n __lines="${1}"
+  local scope="${2}"
+  local pinned="${3:-false}"
+  local is_root_body="${4:-false}"
+  local i=0 count=${#__lines[@]}
+  local line rest word next next_idx body cname
+  local -a block_lines=()
+  while ((i < count)); do
+    line="${__lines[i]}"
+    line="${line#"${line%%[![:space:]]*}"}"
+    if [[ -z "${line}" ]]; then
+      ((i++))
+      continue
+    fi
+    [[ "${line:0:1}" == '}' ]] && {
+      ((i++))
+      continue
+    }
+    rest="${line}"
+    barg::schema_read_word rest word || {
+      ((i++))
+      continue
+    }
+    case "${word}" in
+      meta)
+        if ! barg::schema_collect_block __lines "$i" "${rest}" body next block_lines; then
+          barg::exit_msg "Invalid meta" "Expected '{' after meta"
+        fi
+        barg::schema_parse_meta "${body}" "${__barg_schema_is_root}" "${__barg_schema_current_cmd}" "true"
+        i=$next
+        ;;
+      command)
+        barg::schema_read_string rest cname || barg::exit_msg "Invalid command" "Expected quoted command name"
+        if ! barg::schema_collect_block __lines "$i" "${rest}" body next block_lines; then
+          barg::exit_msg "Invalid command" "Expected '{' after command name"
+        fi
+        if ${is_root_body}; then
+          barg::schema_scan_command_meta_lines block_lines "${cname}"
+          __barg_command_bodies["${cname}"]="${body}"
+          local desc="${__barg_schema_meta_summary}"
+          if [[ -n "${__barg_schema_meta_spare}" ]]; then
+            case "${__barg_schema_meta_spare}" in
+              '+'*) __barg_subcommands["+${cname}"]="${desc}" ;;
+              *) __barg_subcommands["*${cname}"]="${desc}" ;;
+            esac
+          else
+            __barg_subcommands["${cname}"]="${desc}"
+          fi
+        fi
+        i=$next
+        ;;
+      def)
+        barg::schema_parse_def rest
+        ((i++))
+        ;;
+      shape)
+        barg::schema_parse_shape rest
+        ((i++))
+        ;;
+      let | set)
+        local is_req=""
+        [[ "${word}" == 'set' ]] && is_req='!'
+        barg::schema_read_word rest next || barg::exit_msg "Invalid declaration" "Expected flag or 'switch' after ${word}"
+        if [[ "${next}" == 'switch' ]]; then
+          if ! barg::schema_collect_block __lines "$i" "${rest}" body next_idx block_lines; then
+            barg::exit_msg "Invalid switch" "Expected '{' to start switch arguments"
+          fi
+          local decl_str
+          if ${__barg_schema_block_single}; then
+            decl_str="${rest}"
+          else
+            decl_str="${rest}"$'\n'"${body}"$'\n}'
+          fi
+          barg::schema_parse_switch decl_str "${is_req}" "${pinned}" "${scope}"
+          i=$next_idx
+        else
+          barg::schema_parse_option rest "${is_req}" "${pinned}" "${scope}" "${next}"
+          ((i++))
+        fi
+        ;;
+      pin)
+        barg::schema_read_word rest next || barg::exit_msg "Invalid pin" "Expected let, set, or help after pin"
+        case "${next}" in
+          let | set)
+            local is_req=""
+            [[ "${next}" == 'set' ]] && is_req='!'
+            barg::schema_read_word rest next2 || barg::exit_msg "Invalid pin" "Expected flag or 'switch'"
+            if [[ "${next2}" == 'switch' ]]; then
+              if ! barg::schema_collect_block __lines "$i" "${rest}" body next_idx block_lines; then
+                barg::exit_msg "Invalid switch" "Expected '{' to start switch arguments"
+              fi
+              local decl_str
+              if ${__barg_schema_block_single}; then
+                decl_str="${rest}"
+              else
+                decl_str="${rest}"$'\n'"${body}"$'\n}'
+              fi
+              barg::schema_parse_switch decl_str "${is_req}" "true" "${scope}"
+              i=$next_idx
+            else
+              barg::schema_parse_option rest "${is_req}" "true" "${scope}" "${next2}"
+              ((i++))
+            fi
+            ;;
+          help)
+            barg::schema_parse_help rest "true"
+            ((i++))
+            ;;
+          *)
+            barg::exit_msg "Invalid pin" "Expected let, set, or help after pin, found {acc}${next}{r}"
+            ;;
+        esac
+        ;;
+      unpin)
+        if [[ -z "${__barg_schema_current_cmd}" ]]; then
+          barg::exit_msg "Invalid unpin" "unpin is only valid inside a command"
+        fi
+        while barg::schema_read_word rest next; do
+          barg::schema_remove_var "${next}"
+        done
+        ((i++))
+        ;;
+      help)
+        barg::schema_parse_help rest "false"
+        ((i++))
+        ;;
+      *)
+        barg::exit_msg "Invalid directive" "Unknown keyword {acc}${word}{r}"
+        ;;
+    esac
+  done
 }
 
 # Parse command line arguments based on a
@@ -1250,32 +2321,99 @@ function barg::parse {
   }
   unset palette
 
-  if [[ "${STDIN_STR}" =~ ${__opt_regex__} ]]; then
-    local obj="${BASH_REMATCH[1]}"
-    # Escapes in string must be escaped
-    STDIN_STR="${STDIN_STR/"${BASH_REMATCH[0]//\\/\\\\}"/}"
-    while [[ ${obj} =~ ${__obi_regex__} ]]; do
-      local key="${BASH_REMATCH[1]}"
-      local val="${BASH_REMATCH[3]:-${BASH_REMATCH[5]:-${BASH_REMATCH[7]}}}"
-      if [[ " ${!__barg_opts[*]} " != *" ${key} "* ]]; then
-        barg::exit_msg "Invalid option" "Option {acc}${key}{r} does not exist"
-      fi
-      __barg_opts[${key}]="${val}"
-      obj="${obj/#"${BASH_REMATCH[0]//\\/\\\\}"/}"
-    done
-    unset key val obj
+  local -a __signatures=()
+  local -a __types=()
+  local -a __flags=()
+  local -a __variables=()
+  local -a __defaults=()
+  local -a __descriptions=()
+  local -a __barg_additional_val=()
+  local -a __barg_additional_names=()
+  local -a __barg_scopes=()
+  local -Ag __barg_type_kind=()
+  local -Ag __barg_type_values=()
+  local -Ag __barg_type_descs=()
+  local -Ag __barg_type_min=()
+  local -Ag __barg_type_max=()
+  local -Ag __barg_type_pattern=()
+  local -Ag __barg_type_transform=()
+  local -Ag __barg_command_bodies=()
+  local -Ag __barg_pinned_vars=()
+  local -a __barg_epilog_lines=()
+  local __barg_schema_is_root=""
+  local __barg_schema_current_cmd=""
+  local __barg_schema_meta_summary=""
+  local __barg_schema_meta_spare=""
+  local __barg_schema_shape=""
+  local __new_schema=false
+  local __barg_schema_stop='[]{}[[:space:]:=,>*!"'"'"'#()]'
+  local __barg_schema_special="[{}'\"#]*"
+
+  local __trimmed="${STDIN_STR#"${STDIN_STR%%[![:space:]]*}"}"
+  if [[ "${__trimmed:0:1}" == '{' ]]; then
+    __new_schema=true
   fi
-  if [[ "${STDIN_STR}" =~ ${__opt_regex__/#meta/commands} ]]; then
-    local obj="${BASH_REMATCH[1]}"
-    # Escapes in string must be escaped
-    STDIN_STR="${STDIN_STR/"${BASH_REMATCH[0]//\\/\\\\}"/}"
-    while [[ ${obj} =~ ${__obi_regex__} ]]; do
-      local key="${BASH_REMATCH[1]}"
-      local val="${BASH_REMATCH[3]:-${BASH_REMATCH[5]}}"
-      __barg_subcommands[${key}]="${val}"
-      obj="${obj/#"${BASH_REMATCH[0]//\\/\\\\}"/}"
+
+  if ${__new_schema}; then
+    local -a schema_lines=()
+    local raw
+    for raw in "${__line_0}" "${STDIN_LINES[@]}"; do
+      [[ -z "${raw//[[:space:]]/}" ]] && continue
+      if [[ "${raw}" == *'#'* ]]; then
+        barg::schema_strip_comments raw
+        [[ -z "${raw//[[:space:]]/}" ]] && continue
+      fi
+      schema_lines+=("${raw}")
     done
-    unset key val obj
+    local root_start=-1
+    local i=0
+    local trimmed
+    for ((i = 0; i < ${#schema_lines[@]}; i++)); do
+      trimmed="${schema_lines[i]#"${schema_lines[i]%%[![:space:]]*}"}"
+      if [[ "${trimmed:0:1}" == '{' ]]; then
+        root_start=$i
+        break
+      fi
+    done
+    if ((root_start < 0)); then
+      barg::exit_msg "Invalid schema" "Expected a root '{ ... }' block"
+    fi
+    local root_body="" root_next=0
+    local -a root_block_lines=()
+    if ! barg::schema_collect_block schema_lines "$root_start" "${trimmed}" root_body root_next root_block_lines; then
+      barg::exit_msg "Invalid schema" "Expected a root '{ ... }' block"
+    fi
+    __barg_schema_is_root="true"
+    __barg_schema_current_cmd=""
+    barg::schema_parse_lines root_block_lines "@" "false" "true"
+  else
+    if [[ "${STDIN_STR}" =~ ${__opt_regex__} ]]; then
+      local obj="${BASH_REMATCH[1]}"
+      # Escapes in string must be escaped
+      STDIN_STR="${STDIN_STR/"${BASH_REMATCH[0]//\\/\\\\}"/}"
+      while [[ ${obj} =~ ${__obi_regex__} ]]; do
+        local key="${BASH_REMATCH[1]}"
+        local val="${BASH_REMATCH[3]:-${BASH_REMATCH[5]:-${BASH_REMATCH[7]}}}"
+        if [[ " ${!__barg_opts[*]} " != *" ${key} "* ]]; then
+          barg::exit_msg "Invalid option" "Option {acc}${key}{r} does not exist"
+        fi
+        __barg_opts[${key}]="${val}"
+        obj="${obj/#"${BASH_REMATCH[0]//\\/\\\\}"/}"
+      done
+      unset key val obj
+    fi
+    if [[ "${STDIN_STR}" =~ ${__opt_regex__/#meta/commands} ]]; then
+      local obj="${BASH_REMATCH[1]}"
+      # Escapes in string must be escaped
+      STDIN_STR="${STDIN_STR/"${BASH_REMATCH[0]//\\/\\\\}"/}"
+      while [[ ${obj} =~ ${__obi_regex__} ]]; do
+        local key="${BASH_REMATCH[1]}"
+        local val="${BASH_REMATCH[3]:-${BASH_REMATCH[5]}}"
+        __barg_subcommands[${key}]="${val}"
+        obj="${obj/#"${BASH_REMATCH[0]//\\/\\\\}"/}"
+      done
+      unset key val obj
+    fi
   fi
 
   local help_or_completion=false
@@ -1309,16 +2447,38 @@ function barg::parse {
     __missing_subcmd=true
   fi
 
+  if ${__new_schema} && [[ -n "${BARG_SUBCOMMAND}" ]]; then
+    local __cmd_body="${__barg_command_bodies["${BARG_SUBCOMMAND}"]:-}"
+    if [[ -n "${__cmd_body}" ]]; then
+      local -a cmd_lines=()
+      mapfile -t cmd_lines <<< "${__cmd_body}"
+      __barg_schema_is_root=""
+      __barg_schema_current_cmd="${BARG_SUBCOMMAND}"
+      __barg_schema_meta_summary=""
+      __barg_schema_meta_spare=""
+      barg::schema_parse_lines cmd_lines "" "false" "false"
+      if [[ -n "${__barg_schema_meta_spare}" ]]; then
+        case "${__barg_schema_meta_spare}" in
+          '+'* | '*'*) __barg_opts[spare_args_var]="${__barg_schema_meta_spare}" ;;
+          *) __barg_opts[spare_args_var]="*${__barg_schema_meta_spare}" ;;
+        esac
+      fi
+    fi
+    barg::schema_filter_root_only
+  fi
+
   local argv=("${@}")
   barg::normalize_args # Normalize joint arguments, from '-abc' to '-a -b -c'
 
   local help_message_generation=false
   if [[ -z "${completion_mode}" && "${__barg_opts[help_enabled]}" == 'true' ]]; then
+    local help_short="${__barg_opts[help_short]}"
+    local help_long="${__barg_opts[help_long]}"
     local i=0
     while ((i <= ${#argv[@]})); do
       if [[ "${argv[i]}" == '--' ]]; then
         break
-      elif [[ "${argv[i]}" == '-h' || "${argv[i]}" == '--help' ]]; then
+      elif [[ (-n "${help_short}" && "${argv[i]}" == "-${help_short}") || (-n "${help_long}" && "${argv[i]}" == "--${help_long}") ]]; then
         help_or_completion=true
         help_message_generation=true
         break
@@ -1327,64 +2487,58 @@ function barg::parse {
     done
   fi
 
-  local -a __signatures=()
-  local -a __types=()
-  local -a __flags=()
-  local -a __variables=()
-  local -a __defaults=()
-  local -a __descriptions=()
-  local -a __barg_additional_val=()
-  local -a __barg_additional_names=()
   local __last_valid_param_def=""
-  while [[ "${STDIN_STR}" =~ ${__def_regex__} ]]; do
-    STDIN_STR="${STDIN_STR/#"${BASH_REMATCH[0]}"/}"
+  if ! ${__new_schema}; then
+    while [[ "${STDIN_STR}" =~ ${__def_regex__} ]]; do
+      STDIN_STR="${STDIN_STR/#"${BASH_REMATCH[0]}"/}"
 
-    if [[ "${BASH_REMATCH[0]}" == "${__last_valid_param_def}" ]]; then
-      barg::exit_msg "Invalid directive" "Not able to continue, error before: \n${__last_valid_param_def}"
-    fi
-    __last_valid_param_def="${BASH_REMATCH[0]}"
+      if [[ "${BASH_REMATCH[0]}" == "${__last_valid_param_def}" ]]; then
+        barg::exit_msg "Invalid directive" "Not able to continue, error before: \n${__last_valid_param_def}"
+      fi
+      __last_valid_param_def="${BASH_REMATCH[0]}"
 
-    # for i in "${!BASH_REMATCH[@]}"; do printf '%d = %q\n' "${i}" "${BASH_REMATCH[i]}"; done
-    local flag_scope="${BASH_REMATCH[1]}" # ?-> Arg subcommand
+      # for i in "${!BASH_REMATCH[@]}"; do printf '%d = %q\n' "${i}" "${BASH_REMATCH[i]}"; done
+      local flag_scope="${BASH_REMATCH[1]}" # ?-> Arg subcommand
 
-    # If it's only `@`, the param is for the use without subcommand
-    [[ -n "${BARG_SUBCOMMAND}" && "${flag_scope}" == '@' ]] && continue
-    [[ -n "${flag_scope:1}" && "${flag_scope:1}" != "${BARG_SUBCOMMAND}" ]] && continue
+      # If it's only `@`, the param is for the use without subcommand
+      [[ -n "${BARG_SUBCOMMAND}" && "${flag_scope}" == '@' ]] && continue
+      [[ -n "${flag_scope:1}" && "${flag_scope:1}" != "${BARG_SUBCOMMAND}" ]] && continue
 
-    local param_is_req="${BASH_REMATCH[2]}"                                               # ?-> Is required
-    local param_pattern="${BASH_REMATCH[4]:-${BASH_REMATCH[21]}}"                         # !-> Pattern
-    local param_type="${BASH_REMATCH[5]}"                                                 # ?-> Data type
-    local param_is_vec="${BASH_REMATCH[6]}"                                               # ?-> is a vec
-    local param_switch="${BASH_REMATCH[8]}"                                               # ?-> Switch name
-    local param_def_value="${BASH_REMATCH[31]:-${BASH_REMATCH[33]:-${BASH_REMATCH[35]}}}" # ?-> Default value
-    local param_var_name="${BASH_REMATCH[36]}"                                            # !-> Variable name
-    local param_help_desc="${BASH_REMATCH[38]:-${BASH_REMATCH[40]}}"                      # ?-> Def description
+      local param_is_req="${BASH_REMATCH[2]}"                                               # ?-> Is required
+      local param_pattern="${BASH_REMATCH[4]:-${BASH_REMATCH[21]}}"                         # !-> Pattern
+      local param_type="${BASH_REMATCH[5]}"                                                 # ?-> Data type
+      local param_is_vec="${BASH_REMATCH[6]}"                                               # ?-> is a vec
+      local param_switch="${BASH_REMATCH[8]}"                                               # ?-> Switch name
+      local param_def_value="${BASH_REMATCH[31]:-${BASH_REMATCH[33]:-${BASH_REMATCH[35]}}}" # ?-> Default value
+      local param_var_name="${BASH_REMATCH[36]}"                                            # !-> Variable name
+      local param_help_desc="${BASH_REMATCH[38]:-${BASH_REMATCH[40]}}"                      # ?-> Def description
 
-    barg::is_in_arr "${param_var_name}" "${__ilegal_var_names__[@]}" \
-      && barg::exit_msg "Ilegal variable name" "{acc}${param_var_name}{r} is a reserved variable name."
+      barg::is_in_arr "${param_var_name}" "${__ilegal_var_names__[@]}" \
+        && barg::exit_msg "Ilegal variable name" "{acc}${param_var_name}{r} is a reserved variable name."
 
-    [[ -z "${param_type}" ]] && {
-      param_type="${BASH_REMATCH[22]:+set}"
-      param_type="${param_type:-switch}"
-      __barg_additional_names+=("${param_switch}")
-      __barg_additional_val+=("${BASH_REMATCH[10]:-${BASH_REMATCH[22]}}")
-    }
-    __signatures+=("${param_pattern}")
-    __types+=("${param_type}")
-    __variables+=("${param_var_name}")
-    __defaults+=("${param_def_value}")
-    __flags+=("${param_is_req}${param_is_vec}")
-    ${help_or_completion} && __descriptions+=("${param_help_desc}")
-  done
+      [[ -z "${param_type}" ]] && {
+        param_type="${BASH_REMATCH[22]:+set}"
+        param_type="${param_type:-switch}"
+        __barg_additional_names+=("${param_switch}")
+        __barg_additional_val+=("${BASH_REMATCH[10]:-${BASH_REMATCH[22]}}")
+      }
+      __signatures+=("${param_pattern}")
+      __types+=("${param_type}")
+      __variables+=("${param_var_name}")
+      __defaults+=("${param_def_value}")
+      __flags+=("${param_is_req}${param_is_vec}")
+      ${help_or_completion} && __descriptions+=("${param_help_desc}")
+    done
 
-  # String that is non-zero length after being striped
-  # should mean that regex was not able to match...
-  # because it's not available and not because the user made some mistakes
-  if [[ -n "${STDIN_STR}" ]]; then
-    STDIN_STR="${STDIN_STR//$'\n'/}"
-    STDIN_STR="${STDIN_STR//\ /}"
+    # String that is non-zero length after being striped
+    # should mean that regex was not able to match...
+    # because it's not available and not because the user made some mistakes
     if [[ -n "${STDIN_STR}" ]]; then
-      barg::exit_msg "Regex error" "LIBC regex support: GLIBC required"
+      STDIN_STR="${STDIN_STR//$'\n'/}"
+      STDIN_STR="${STDIN_STR//\ /}"
+      if [[ -n "${STDIN_STR}" ]]; then
+        barg::exit_msg "Regex error" "LIBC regex support: GLIBC required"
+      fi
     fi
   fi
 
